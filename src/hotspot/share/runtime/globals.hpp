@@ -794,6 +794,10 @@ const int ObjectAlignmentInBytes = 8;
   product(bool, UseFtlc, true,                                              \
           "Compile methods that compute with ftlc, if the VM has it")       \
                                                                             \
+  product(intx, FtlcLevel, 3,                                               \
+          "How well ftlc optimizes: 0 to have code soon, 1 or 3")           \
+          range(0, 3)                                                       \
+                                                                            \
   product(bool, PrintFtlc, false,                                           \
           "Print what ftlc compiles, and why not")                          \
                                                                             \

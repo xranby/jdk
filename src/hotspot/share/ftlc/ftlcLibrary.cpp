@@ -30,7 +30,7 @@ alignas(16) static const unsigned char library[] = {
 #embed FTLC_LIBRARY
 };
 
-typedef int (*CompileFunction)(const FtlcJitIns*, long, int, FtlcJitCode*);
+typedef int (*CompileFunction)(const FtlcJitIns*, long, int, int, FtlcJitCode*);
 typedef void (*FreeFunction)(FtlcJitCode*);
 typedef int (*InterfaceFunction)();
 
@@ -70,8 +70,8 @@ bool FtlcLibrary::load() {
   return true;
 }
 
-bool FtlcLibrary::compile(const FtlcJitIns* ins, long count, bool avx2, FtlcJitCode* code) {
-  return _compile(ins, count, avx2, code) != 0;
+bool FtlcLibrary::compile(const FtlcJitIns* ins, long count, bool avx2, int level, FtlcJitCode* code) {
+  return _compile(ins, count, avx2, level, code) != 0;
 }
 void FtlcLibrary::free(FtlcJitCode* code) { _free(code); }
 
@@ -79,7 +79,7 @@ void FtlcLibrary::free(FtlcJitCode* code) { _free(code); }
 
 bool FtlcLibrary::load() { return false; }
 bool FtlcLibrary::is_loaded() { return false; }
-bool FtlcLibrary::compile(const FtlcJitIns*, long, bool, FtlcJitCode*) { return false; }
+bool FtlcLibrary::compile(const FtlcJitIns*, long, bool, int, FtlcJitCode*) { return false; }
 void FtlcLibrary::free(FtlcJitCode*) {}
 
 #endif // FTLC_EMBEDDED

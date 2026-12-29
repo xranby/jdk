@@ -82,6 +82,14 @@ inline void vframeStreamCommon::next() {
     _method = _ftlc_scope->method;
     return;
   }
+  if (_mode == compiled_mode && _ftlc_scope != nullptr) {
+    _ftlc_activation = FtlcFrames::caller(_ftlc_activation);
+    if (_ftlc_activation != nullptr) {
+      _ftlc_scope = _ftlc_activation->scope;
+      _method = _ftlc_scope->method, _bci = (int)_ftlc_activation->bci;
+      return;
+    }
+  }
   _ftlc_scope = nullptr;
   // handle frames with inlining
   if (_mode == compiled_mode    && fill_in_compiled_inlined_sender()) return;
@@ -220,6 +228,7 @@ inline void vframeStreamCommon::fill_from_compiled_native_frame() {
     if (a != nullptr && a->scope != nullptr) {
       _method = a->scope->method, _bci = (int)a->bci;
       _ftlc_scope = a->scope;
+      _ftlc_activation = a;
     }
   }
 }

@@ -40,7 +40,7 @@ struct FtlcReferences {
   void* references[1];
 };
 
-// One call of such a method, from its wrapper.
+// One call of a function made by ftlc. One without a scope marks where a wrapper called the first.
 struct FtlcActivation {
   FtlcActivation* previous;
   FtlcReferences* references;
@@ -51,8 +51,9 @@ struct FtlcActivation {
 class FtlcFrames : AllStatic {
  public:
   static void oops_do(JavaThread* thread, OopClosure* f);
-  // Of the wrapper's frame.
+  // The innermost of those the wrapper with this frame called, and then who called that.
   static const FtlcActivation* activation(const JavaThread* thread, const frame& fr);
+  static const FtlcActivation* caller(const FtlcActivation* a);
 };
 
 #endif // SHARE_FTLC_FTLCFRAMES_HPP

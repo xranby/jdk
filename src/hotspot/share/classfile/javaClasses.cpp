@@ -2763,6 +2763,7 @@ void java_lang_Throwable::fill_in_stack_trace(Handle throwable, const methodHand
   int decode_offset = 0;
   nmethod* nm = nullptr;
   FtlcScope* ftlc_scope = nullptr;
+  const FtlcActivation* ftlc_activation = nullptr;
   bool skip_fillInStackTrace_check = false;
   bool skip_throwableInit_check = false;
   bool skip_hidden = !ShowHiddenFrames;
@@ -2773,10 +2774,19 @@ void java_lang_Throwable::fill_in_stack_trace(Handle throwable, const methodHand
     int bci = 0;
 
     // In a method compiled by ftlc, one that another is inlined in.
-    if (ftlc_scope != nullptr && ftlc_scope->caller != nullptr) {
+    const bool ftlc_inlined = ftlc_scope != nullptr && ftlc_scope->caller != nullptr;
+    if (ftlc_scope != nullptr && !ftlc_inlined) {
+      // Of the function that called this one, if ftlc made that too.
+      ftlc_activation = FtlcFrames::caller(ftlc_activation);
+      if (ftlc_activation == nullptr) ftlc_scope = nullptr;
+    }
+    if (ftlc_inlined) {
       bci = ftlc_scope->bci;
       ftlc_scope = ftlc_scope->caller;
       method = ftlc_scope->method;
+    } else if (ftlc_scope != nullptr) {
+      ftlc_scope = ftlc_activation->scope;
+      method = ftlc_scope->method, bci = (int)ftlc_activation->bci;
     } else
     // Compiled java method case.
     if (decode_offset != 0) {
@@ -2825,6 +2835,7 @@ void java_lang_Throwable::fill_in_stack_trace(Handle throwable, const methodHand
           const FtlcActivation* a = nm->is_ftlc_method() ? FtlcFrames::activation(thread, ftlc_frame) : nullptr;
           if (a != nullptr && a->scope != nullptr) {
             ftlc_scope = a->scope;
+            ftlc_activation = a;
             method = ftlc_scope->method, bci = (int)a->bci;
           }
         } else {

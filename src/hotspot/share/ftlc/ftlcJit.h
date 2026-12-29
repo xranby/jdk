@@ -10,7 +10,7 @@
 extern "C" {
 #endif
 
-enum { ftlc_jit_version = 1 };
+enum { ftlc_jit_version = 2 };
 
 // What values and variables are. An address is an i64.
 enum FtlcJitType { ftlc_none, ftlc_i32, ftlc_i64, ftlc_f32, ftlc_f64 };
@@ -65,8 +65,9 @@ struct FtlcJitCode {
 };
 
 // Returns 1, or 0 with nothing but an error. May be called from many threads at once, and needs 256 KB of stack.
-// avx2: whether the code may use what processors have since 2013. Keeps no memory of what it did but what it reuses.
-int ftlc_jit_compile(const struct FtlcJitIns* ins, long count, int avx2, struct FtlcJitCode* out);
+// avx2: whether the code may use what processors have since 2013. level: 0 to have code soon, 1 for good code within a
+// function, 3 for the best, with calls inlined. Keeps no memory of what it did but what it reuses.
+int ftlc_jit_compile(const struct FtlcJitIns* ins, long count, int avx2, int level, struct FtlcJitCode* out);
 void ftlc_jit_free(struct FtlcJitCode* out);
 // For the caller to compare with its own ftlc_jit_version before anything else.
 int ftlc_jit_interface(void);

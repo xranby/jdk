@@ -27,7 +27,7 @@ class FtlcLibrary : AllStatic {
   static bool load();
   static bool is_loaded();
   // From any thread. If it fails, code has the reason. To be freed either way.
-  static bool compile(const FtlcJitIns* ins, long count, bool avx2, FtlcJitCode* code);
+  static bool compile(const FtlcJitIns* ins, long count, bool avx2, int level, FtlcJitCode* code);
   static void free(FtlcJitCode* code);
 };
 
