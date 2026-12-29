@@ -24,7 +24,7 @@ class JavaThread;
 class Method;
 class OopClosure;
 
-// What the C code made of Java methods keeps on the stack. It writes these itself: see FtlcTranslator.
+// What the code ftlc makes of Java methods keeps on the stack. It writes these itself: see FtlcTranslator.
 
 // Where a method is that is inlined in the code: null for the caller of the method itself.
 struct FtlcScope {
@@ -33,7 +33,7 @@ struct FtlcScope {
   FtlcScope* caller;
 };
 
-// The references of one C function, while objects may move.
+// The references of one function, while objects may move.
 struct FtlcReferences {
   FtlcReferences* previous;
   intptr_t count;

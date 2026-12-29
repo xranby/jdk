@@ -124,7 +124,6 @@ class JavaThread: public Thread {
 
   JNIEnv        _jni_environment;
   FtlcActivation* _ftlc_activations = nullptr;
-  void*         _ftlc_jump = nullptr;  // where a stack overflow in such a method goes
 
   // Deopt support
   DeoptResourceMark*  _deopt_mark;               // Holds special ResourceMark for deoptimization
@@ -842,7 +841,6 @@ private:
   FtlcActivation* ftlc_activations() const       { return _ftlc_activations; }
   void set_ftlc_activations(FtlcActivation* a)   { _ftlc_activations = a; }
   static ByteSize ftlc_activations_offset()      { return byte_offset_of(JavaThread, _ftlc_activations); }
-  static ByteSize ftlc_jump_offset()             { return byte_offset_of(JavaThread, _ftlc_jump); }
   static ByteSize jni_environment_offset()       { return byte_offset_of(JavaThread, _jni_environment); }
   static ByteSize pending_jni_exception_check_fn_offset() {
     return byte_offset_of(JavaThread, _pending_jni_exception_check_fn);

@@ -22,12 +22,14 @@
 class ciEnv;
 class ciMethod;
 
-// Compiles methods that compute, by translating their bytecodes to C for ftlc.
+// Compiles methods that compute, by translating their bytecodes to instructions for ftlc's optimizer and code generator:
+// see ftlcJit.h.
 //
 // The code runs like that of a native method: the wrapper HotSpot makes for one passes its arguments,
 // has the frame on record for stack walks and forwards exceptions. While it runs the thread is in the
 // VM, so no garbage collection moves an object under it but where it asks: at the end of each loop,
-// and when it allocates. After that it takes its references from handles again.
+// when it allocates, and when it calls through the VM. Around that its references are where the collector finds and
+// changes them: see ftlcFrames.hpp.
 //
 // What it does not translate is left to C1.
 class FtlcCompiler : AllStatic {

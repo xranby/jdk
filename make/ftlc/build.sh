@@ -6,6 +6,7 @@
 #   make/ftlc/build.sh [-o DIR] [-O LEVEL] [--no-jit]
 #
 #   FTLC      the ftlc to use, a static executable for x86-64 Linux   (default: ftlc in the PATH)
+#   FTLC_JIT  its library libftlcjit.so, for the VM: see ftlc's docs/build.md   (default: beside FTLC)
 #   BOOT_JDK  a JDK of this version, whose classes and other libraries the result has
 #   JOBS      how many libraries to compile at once                   (default: 2)
 #
@@ -22,12 +23,16 @@ while [ $# -gt 0 ]; do
     -o) out=$2; shift ;;
     -O) level=-O$2; shift ;;
     --no-jit) jit= ;;
-    *) sed -n '3,18s/^# \{0,1\}//p' "$0"; exit 1 ;;
+    *) sed -n '3,19s/^# \{0,1\}//p' "$0"; exit 1 ;;
   esac
   shift
 done
 ftlc=$(command -v "${FTLC:-ftlc}") || { echo "error: no ftlc: set FTLC to it"; exit 1; }
 ftlc=$(readlink -f "$ftlc")
+if [ -n "$jit" ]; then
+  library=$(readlink -f "${FTLC_JIT:-$(dirname "$ftlc")/libftlcjit.so}")
+  [ -f "$library" ] || { echo "error: no libftlcjit.so: set FTLC_JIT to it, or give --no-jit"; exit 1; }
+fi
 if [ -z "$BOOT_JDK" ]; then
   javac=$(command -v javac) || { echo "error: no JDK: set BOOT_JDK to one"; exit 1; }
   BOOT_JDK=$(dirname "$(dirname "$(readlink -f "$javac")")")
@@ -82,7 +87,7 @@ open(sys.argv[2] + '/hotspot.rsp', 'w').write('\n'.join(quote(a) for a in list(f
 P
 
 if [ -n "$jit" ]; then
-  embed=(-DFTLC_EMBEDDED "-DFTLC_EXECUTABLE=\"$ftlc\"")
+  embed=(-DFTLC_EMBEDDED "-DFTLC_LIBRARY=\"$library\"")
 fi
 origin='-Wl,-rpath,$ORIGIN'
 java=$top/src/java.base
