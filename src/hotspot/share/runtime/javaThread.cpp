@@ -34,6 +34,7 @@
 #include "code/scopeDesc.hpp"
 #include "compiler/compileTask.hpp"
 #include "compiler/compilerThread.hpp"
+#include "ftlc/ftlcFrames.hpp"
 #include "gc/shared/oopStorage.hpp"
 #include "gc/shared/oopStorageSet.hpp"
 #include "gc/shared/tlab_globals.hpp"
@@ -1436,6 +1437,8 @@ void JavaThread::oops_do_no_frames(OopClosure* f, NMethodClosure* cf) {
     f->do_oop((oop*)entry->chunk_addr());
     entry = entry->parent();
   }
+
+  FtlcFrames::oops_do(this, f);
 
   if (LockingMode == LM_LIGHTWEIGHT) {
     lock_stack().oops_do(f);

@@ -42,6 +42,7 @@
 #include "code/debugInfo.hpp"
 #include "code/dependencyContext.hpp"
 #include "code/pcDesc.hpp"
+#include "ftlc/ftlcFrames.hpp"
 #include "gc/shared/collectedHeap.inline.hpp"
 #include "interpreter/interpreter.hpp"
 #include "interpreter/linkResolver.hpp"
@@ -2761,6 +2762,7 @@ void java_lang_Throwable::fill_in_stack_trace(Handle throwable, const methodHand
                   RegisterMap::WalkContinuation::include);
   int decode_offset = 0;
   nmethod* nm = nullptr;
+  FtlcScope* ftlc_scope = nullptr;
   bool skip_fillInStackTrace_check = false;
   bool skip_throwableInit_check = false;
   bool skip_hidden = !ShowHiddenFrames;
@@ -2770,6 +2772,12 @@ void java_lang_Throwable::fill_in_stack_trace(Handle throwable, const methodHand
     Method* method = nullptr;
     int bci = 0;
 
+    // In a method compiled by ftlc, one that another is inlined in.
+    if (ftlc_scope != nullptr && ftlc_scope->caller != nullptr) {
+      bci = ftlc_scope->bci;
+      ftlc_scope = ftlc_scope->caller;
+      method = ftlc_scope->method;
+    } else
     // Compiled java method case.
     if (decode_offset != 0) {
       DebugInfoReadStream stream(nm, decode_offset);
@@ -2800,6 +2808,8 @@ void java_lang_Throwable::fill_in_stack_trace(Handle throwable, const methodHand
         bci =  method->bci_from(bcp);
         fr = fr.sender(&map);
       } else {
+        ftlc_scope = nullptr;
+        const frame ftlc_frame = fr;
         CodeBlob* cb = fr.cb();
         // HMMM QQQ might be nice to have frame return nm as null if cb is non-null
         // but non nmethod
@@ -2811,7 +2821,12 @@ void java_lang_Throwable::fill_in_stack_trace(Handle throwable, const methodHand
         assert(nm->method() != nullptr, "must be");
         if (nm->is_native_method()) {
           method = nm->method();
-          bci = nm->is_ftlc_method() ? thread->ftlc_bci() : 0;
+          bci = 0;
+          const FtlcActivation* a = nm->is_ftlc_method() ? FtlcFrames::activation(thread, ftlc_frame) : nullptr;
+          if (a != nullptr && a->scope != nullptr) {
+            ftlc_scope = a->scope;
+            method = ftlc_scope->method, bci = (int)a->bci;
+          }
         } else {
           PcDesc* pd = nm->pc_desc_at(pc);
           decode_offset = pd->scope_decode_offset();

@@ -25,6 +25,7 @@
 #ifndef SHARE_RUNTIME_VFRAME_INLINE_HPP
 #define SHARE_RUNTIME_VFRAME_INLINE_HPP
 
+#include "ftlc/ftlcFrames.hpp"
 #include "runtime/vframe.hpp"
 
 #include "classfile/javaClasses.inline.hpp"
@@ -75,6 +76,13 @@ inline int vframeStreamCommon::decode_offset() const {
 inline bool vframeStreamCommon::is_interpreted_frame() const { return _frame.is_interpreted_frame(); }
 
 inline void vframeStreamCommon::next() {
+  if (_mode == compiled_mode && _ftlc_scope != nullptr && _ftlc_scope->caller != nullptr) {
+    _bci = _ftlc_scope->bci;
+    _ftlc_scope = _ftlc_scope->caller;
+    _method = _ftlc_scope->method;
+    return;
+  }
+  _ftlc_scope = nullptr;
   // handle frames with inlining
   if (_mode == compiled_mode    && fill_in_compiled_inlined_sender()) return;
 
@@ -205,7 +213,15 @@ inline void vframeStreamCommon::fill_from_compiled_native_frame() {
   _decode_offset = DebugInformationRecorder::serialized_null;
   _vframe_id = 0;
   _method = nm()->method();
-  _bci = nm()->is_ftlc_method() && _thread != nullptr ? _thread->ftlc_bci() : 0;
+  _bci = 0;
+  _ftlc_scope = nullptr;
+  if (nm()->is_ftlc_method()) {
+    const FtlcActivation* a = FtlcFrames::activation(_thread, _frame);
+    if (a != nullptr && a->scope != nullptr) {
+      _method = a->scope->method, _bci = (int)a->bci;
+      _ftlc_scope = a->scope;
+    }
+  }
 }
 
 inline bool vframeStreamCommon::fill_from_frame() {

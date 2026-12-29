@@ -52,6 +52,7 @@
 
 // - BasicLock
 
+struct FtlcScope;
 class StackFrameStream;
 class ContinuationEntry;
 
@@ -261,6 +262,7 @@ class vframeStreamCommon : StackObj {
   // Cached information
   Method* _method;
   int       _bci;
+  FtlcScope* _ftlc_scope = nullptr;  // in a method compiled by ftlc, what it is inlined in
   ContinuationEntry* _cont_entry;
 
   // Should VM activations be ignored or not

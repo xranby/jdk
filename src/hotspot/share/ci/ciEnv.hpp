@@ -292,6 +292,8 @@ private:
   // respect to method dependencies (e.g. concurrent class loading).
   void validate_compile_task_dependencies(ciMethod* target);
 public:
+  // For a class found among the loaded ones, not through a method: for FtlcTranslator.
+  ciKlass* loaded_klass(Klass* k) { return get_klass(k); }
   enum {
     MethodCompilable,
     MethodCompilable_not_at_tier,

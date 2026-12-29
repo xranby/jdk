@@ -1,0 +1,58 @@
+/*
+ * Copyright (c) 2026, Xerxes Rånby. All rights reserved.
+ * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
+ *
+ * This code is free software; you can redistribute it and/or modify it
+ * under the terms of the GNU General Public License version 2 only, as
+ * published by the Free Software Foundation.
+ *
+ * This code is distributed in the hope that it will be useful, but WITHOUT
+ * ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
+ * FITNESS FOR A PARTICULAR PURPOSE.  See the GNU General Public License
+ * version 2 for more details (a copy is included in the LICENSE file that
+ * accompanied this code).
+ */
+
+#ifndef SHARE_FTLC_FTLCFRAMES_HPP
+#define SHARE_FTLC_FTLCFRAMES_HPP
+
+#include "memory/allStatic.hpp"
+#include "utilities/globalDefinitions.hpp"
+
+class frame;
+class JavaThread;
+class Method;
+class OopClosure;
+
+// What the C code made of Java methods keeps on the stack. It writes these itself: see FtlcTranslator.
+
+// Where a method is that is inlined in the code: null for the caller of the method itself.
+struct FtlcScope {
+  Method* method;
+  int bci;            // of the call in the caller
+  FtlcScope* caller;
+};
+
+// The references of one C function, while objects may move.
+struct FtlcReferences {
+  FtlcReferences* previous;
+  intptr_t count;
+  void* references[1];
+};
+
+// One call of such a method, from its wrapper.
+struct FtlcActivation {
+  FtlcActivation* previous;
+  FtlcReferences* references;
+  FtlcScope* scope;   // where it last called into the VM
+  intptr_t bci;
+};
+
+class FtlcFrames : AllStatic {
+ public:
+  static void oops_do(JavaThread* thread, OopClosure* f);
+  // Of the wrapper's frame.
+  static const FtlcActivation* activation(const JavaThread* thread, const frame& fr);
+};
+
+#endif // SHARE_FTLC_FTLCFRAMES_HPP

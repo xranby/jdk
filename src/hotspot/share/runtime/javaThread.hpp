@@ -52,6 +52,7 @@
 #include "utilities/ticks.hpp"
 #endif
 
+struct FtlcActivation;
 class AsyncExceptionHandshake;
 class DeoptResourceMark;
 class InternalOOMEMark;
@@ -122,7 +123,7 @@ class JavaThread: public Thread {
   ThreadFunction _entry_point;
 
   JNIEnv        _jni_environment;
-  int           _ftlc_bci = 0;
+  FtlcActivation* _ftlc_activations = nullptr;
   void*         _ftlc_jump = nullptr;  // where a stack overflow in such a method goes
 
   // Deopt support
@@ -837,9 +838,10 @@ private:
   // For assembly stub generation
   static ByteSize threadObj_offset()             { return byte_offset_of(JavaThread, _threadObj); }
   static ByteSize vthread_offset()               { return byte_offset_of(JavaThread, _vthread); }
-  // Where the running method compiled by ftlc last called into the VM: its frame does not tell.
-  int  ftlc_bci() const                          { return _ftlc_bci; }
-  void set_ftlc_bci(int bci)                     { _ftlc_bci = bci; }
+  // The methods compiled by ftlc that are running, innermost first.
+  FtlcActivation* ftlc_activations() const       { return _ftlc_activations; }
+  void set_ftlc_activations(FtlcActivation* a)   { _ftlc_activations = a; }
+  static ByteSize ftlc_activations_offset()      { return byte_offset_of(JavaThread, _ftlc_activations); }
   static ByteSize ftlc_jump_offset()             { return byte_offset_of(JavaThread, _ftlc_jump); }
   static ByteSize jni_environment_offset()       { return byte_offset_of(JavaThread, _jni_environment); }
   static ByteSize pending_jni_exception_check_fn_offset() {
