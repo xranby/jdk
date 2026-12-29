@@ -37,6 +37,9 @@ class FtlcCompiler : AllStatic {
   static void initialize();
   // True if the method was compiled and its code installed.
   static bool compile(ciEnv* env, ciMethod* method);
+  // Whether the collector works beside the program and moves what it uses: ZGC and Shenandoah. Then references are loaded
+  // with its help, and a returned one is in a handle while it looks at the caller's frame.
+  static bool frames_are_watched();
 };
 
 #endif // SHARE_FTLC_FTLCCOMPILER_HPP

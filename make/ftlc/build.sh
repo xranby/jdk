@@ -11,7 +11,7 @@
 #   JOBS      how many libraries to compile at once                   (default: 2)
 #
 # The result is DIR/jdk (default: build/ftlc/jdk), a JDK whose bin/java, lib/server/libjvm.so and lib/lib{java,
-# jimage,net,nio,verify,zip}.so are ftlc's. The VM has the C1 compiler and the serial collector. It has no class data
+# jimage,net,nio,verify,zip}.so are ftlc's. The VM has the C1 compiler and all collectors. It has no class data
 # archive, as making one copies the vtables of C++ objects, and those of ftlc have none: -Xshare:dump crashes.
 # Needs what OpenJDK's configure does, but for the libraries of java.desktop, and python3.
 
@@ -59,13 +59,13 @@ mkdir -p "$fake/cups" "$fake/fontconfig"
 for h in cups/cups cups/ppd fontconfig/fontconfig; do echo "/* only for configure */" > "$fake/$h.h"; done
 IFS=+ read -r numbers build <<< "$version"
 opt=${build#*-}; [ "$opt" = "$build" ] && opt=
-conf=for-ftlc
+conf=for-ftlc-gcs
 cd "$top"
 if [ ! -f "build/$conf/spec.gmk" ]; then
   echo "configure"
   run configure bash configure --with-conf-name=$conf --with-boot-jdk="$BOOT_JDK" --enable-headless-only \
     --with-cups-include="$fake" --with-fontconfig-include="$fake" --with-jvm-variants=custom \
-    --with-jvm-features=compiler1,serialgc,jvmti,services,management,jni-check,cds --with-native-debug-symbols=none \
+    --with-jvm-features=compiler1,serialgc,parallelgc,g1gc,zgc,shenandoahgc,epsilongc,jvmti,services,management,jni-check,cds --with-native-debug-symbols=none \
     --disable-warnings-as-errors --with-version-build="${build%%-*}" --with-version-pre= --with-version-opt="$opt"
 fi
 echo "generated sources"

@@ -33,6 +33,7 @@
 #include "code/nativeInst.hpp"
 #include "code/vtableStubs.hpp"
 #include "compiler/oopMap.hpp"
+#include "ftlc/ftlcCompiler.hpp"
 #include "gc/shared/collectedHeap.hpp"
 #include "gc/shared/gcLocker.hpp"
 #include "gc/shared/barrierSet.hpp"
@@ -2247,8 +2248,9 @@ nmethod* SharedRuntime::generate_native_wrapper(MacroAssembler* masm,
   __ lea(c_rarg0, Address(r15_thread, in_bytes(JavaThread::jni_environment_offset())));
 
   // Now set thread in native. What ftlc compiled runs in the VM, and is waited for as such: that needs no fences, nor to
-  // look for a safepoint after it.
+  // look for a safepoint after it. But some collectors want to see to the frame it returns into.
   const bool is_ftlc = function != nullptr;
+  const bool is_direct = is_ftlc && !FtlcCompiler::frames_are_watched();
   __ movl(Address(r15_thread, JavaThread::thread_state_offset()), is_ftlc ? _thread_in_vm : _thread_in_native);
 
   __ call(RuntimeAddress(native_func));
@@ -2282,7 +2284,7 @@ nmethod* SharedRuntime::generate_native_wrapper(MacroAssembler* masm,
   //     VM thread changes sync state to synchronizing and suspends threads for GC.
   //     Thread A is resumed to finish this native method, but doesn't block here since it
   //     didn't see any synchronization is progress, and escapes.
-  if (!is_ftlc) {
+  if (!is_direct) {
   __ movl(Address(r15_thread, JavaThread::thread_state_offset()), _thread_in_native_trans);
 
   // Force this write out before the read below
@@ -2412,7 +2414,7 @@ nmethod* SharedRuntime::generate_native_wrapper(MacroAssembler* masm,
   __ reset_last_Java_frame(false);
 
   // Unbox oop result, e.g. JNIHandles::resolve value.
-  if (is_reference_type(ret_type) && !is_ftlc) {
+  if (is_reference_type(ret_type) && !is_direct) {
     __ resolve_jobject(rax /* value */,
                        rcx /* tmp */);
   }

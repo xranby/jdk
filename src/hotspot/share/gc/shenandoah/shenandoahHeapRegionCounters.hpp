@@ -26,6 +26,9 @@
 #ifndef SHARE_GC_SHENANDOAH_SHENANDOAHHEAPREGIONCOUNTERS_HPP
 #define SHARE_GC_SHENANDOAH_SHENANDOAHHEAPREGIONCOUNTERS_HPP
 
+// The build gives this to a file that wants the JDK's version. Compiled together, all files get it.
+#undef VERSION_NUMBER
+
 #include "logging/logFileStreamOutput.hpp"
 #include "memory/allocation.hpp"
 

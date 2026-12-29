@@ -31,10 +31,12 @@
 #include "gc/shared/barrierSet.hpp"
 #include "gc/shared/cardTable.hpp"
 #include "gc/shared/cardTableBarrierSet.hpp"
+#include "gc/shared/gc_globals.hpp"
 #include "interpreter/linkResolver.hpp"
 #include "logging/log.hpp"
 #include "memory/oopFactory.hpp"
 #include "memory/resourceArea.hpp"
+#include "oops/access.inline.hpp"
 #include "oops/compressedOops.hpp"
 #include "oops/instanceKlass.inline.hpp"
 #include "oops/klassVtable.hpp"
@@ -55,6 +57,10 @@
 #include "utilities/exceptions.hpp"
 #include "utilities/growableArray.hpp"
 #include "utilities/ostream.hpp"
+#if INCLUDE_G1GC
+#include "gc/g1/g1HeapRegion.hpp"
+#include "gc/g1/g1ThreadLocalData.hpp"
+#endif
 #if defined(LINUX) && defined(_LP64)
 
 // ---------------------------------------------------------------------------------------------------
@@ -342,6 +348,19 @@ class FtlcRuntime : AllStatic {
     ResourceMark rm(THREAD);
     THROW_MSG(vmSymbols::java_lang_ClassCastException(), SharedRuntime::generate_class_cast_message(k, klass));
   }
+  // For collectors that have a barrier for loads.
+  static oopDesc* load_field(void* at) {
+    oop o;
+    if (UseCompressedOops) o = HeapAccess<>::oop_load((narrowOop*)at);
+    else o = HeapAccess<>::oop_load((oop*)at);
+    return o;
+  }
+  static oopDesc* load_root(oop* at) {
+    const oop o = NativeAccess<>::oop_load(at);
+    return o;
+  }
+  // A returned object, for the wrapper to resolve.
+  static jobject local(JavaThread* T, oopDesc* o) { return JNIHandles::make_local(T, cast_to_oop(o)); }
   static void store_field(oopDesc* object, int offset, oopDesc* value) {
     cast_to_oop(object)->obj_field_put(offset, cast_to_oop(value));
   }
@@ -855,19 +874,47 @@ class FtlcTranslator : public ResourceObj {
   }
   // A reference in memory.
   V load_reference(V at, jlong offset) {
+    if (FtlcCompiler::frames_are_watched()) return call(FTLC_VM(load_field), 'a', plus(at, offset));
     if (!UseCompressedOops) return load('a', at, offset);
     const V n = load_u4(at, offset);
     const V whole = CompressedOops::shift() == 0 ? n : op(ftlc_shl, n, constant('j', CompressedOops::shift()));
     if (CompressedOops::base() == nullptr) return whole;
     return op(ftlc_select, is_null(n), constant('j', 0), op(ftlc_add, whole, pointer(CompressedOops::base())));
   }
+  // One that the VM keeps outside the heap.
+  V load_root(V at) {
+    return FtlcCompiler::frames_are_watched() ? call(FTLC_VM(load_root), 'a', at) : load('a', at, 0);
+  }
   // With what the collector wants to know of it.
   void store_reference(V object, int offset, V v) {
     _stores = true;
-    if (UseCondCardMark) {
+    const BarrierSet::Name kind = BarrierSet::barrier_set()->kind();
+#if INCLUDE_G1GC
+    if (kind == BarrierSet::G1BarrierSet) {
+      // Nothing, while it is not marking, of what stays in its region.
+      const int by_the_way = new_label(), done = new_label();
+      const V active = ins(ftlc_load, ftlc_i32, 1, 0, _thread, 0, 0, in_bytes(G1ThreadLocalData::satb_mark_queue_active_offset()));
+      branch_if(op(ftlc_ne, active, constant('i', 0)), by_the_way);
+      const V apart = op(ftlc_shr, op(ftlc_xor, object, v), constant('j', G1HeapRegion::LogOfHRGrainBytes));
+      branch_if(op(ftlc_and, op(ftlc_ne, v, constant('j', 0)), op(ftlc_ne, apart, constant('j', 0))), by_the_way);
+      store_plain(object, offset, v);
+      jump_to(done);
+      label(by_the_way);
+      call(FTLC_VM(store_field), 'v', object, constant('i', offset), v);
+      label(done);
+      return;
+    }
+#endif
+    if (kind != BarrierSet::CardTableBarrierSet || UseCondCardMark) {
       call(FTLC_VM(store_field), 'v', object, constant('i', offset), v);
       return;
     }
+    store_plain(object, offset, v);
+    const CardTable* cards = barrier_set_cast<CardTableBarrierSet>(BarrierSet::barrier_set())->card_table();
+    store(op(ftlc_shr, object, constant('j', CardTable::card_shift())), (jlong)p2i(cards->byte_map_base()),
+          constant('i', CardTable::dirty_card_val()), 1);
+  }
+  void store_plain(V object, int offset, V v) {
     if (UseCompressedOops) {
       V n = CompressedOops::base() == nullptr ? v
           : op(ftlc_select, is_null(v), constant('j', 0), op(ftlc_sub, v, pointer(CompressedOops::base())));
@@ -876,9 +923,6 @@ class FtlcTranslator : public ResourceObj {
     } else {
       store(object, offset, v, 8);
     }
-    const CardTable* cards = barrier_set_cast<CardTableBarrierSet>(BarrierSet::barrier_set())->card_table();
-    store(op(ftlc_shr, object, constant('j', CardTable::card_shift())), (jlong)p2i(cards->byte_map_base()),
-          constant('i', CardTable::dirty_card_val()), 1);
   }
   V klass_of(V o) {
     if (!UseCompressedClassPointers) return load('j', o, oopDesc::klass_offset_in_bytes());
@@ -1047,6 +1091,8 @@ class FtlcTranslator : public ResourceObj {
     if (f->is_static() != is_static) return (void)fail("a field that changed kind");
     // A constructor may, as long as nobody else sees the object: x86-64 stores in order.
     if (is_put && f->is_final() && !(_method->is_object_initializer() && !is_static)) return (void)fail("a store to a final field");
+    // What a reference object refers to, a collector may want to know of.
+    if ((f->layout_type() == T_OBJECT && strcmp(f->holder()->name()->as_utf8(), "java/lang/ref/Reference") == 0)) return (void)fail("a field of a reference object");
     const BasicType t = f->layout_type();
     const char k = kind_of(t);
     if (is_static && !is_put && f->is_static_constant() && k != 'a') {
@@ -1060,7 +1106,7 @@ class FtlcTranslator : public ResourceObj {
     if (is_static) {
       const void* mirror = ((Klass*)f->holder()->constant_encoding())->java_mirror_handle().ptr_raw();
       if (!is_put && k == 'a' && push_ahead(-1, -1, offset, mirror)) return;
-      object = load('a', pointer(mirror), 0);
+      object = load_root(pointer(mirror));
     } else {
       const Name o = pop('a');
       from = _origin[_depth];
@@ -1111,7 +1157,7 @@ class FtlcTranslator : public ResourceObj {
     V v;
     Name r;
     if (c.as_object()->is_loaded() && !c.as_object()->is_null_object()) {
-      v = load('a', pointer(keep_object(c.as_object())), 0);
+      v = load_root(pointer(keep_object(c.as_object())));
       r = push('a');
       set(r, v);
     } else {
@@ -1191,7 +1237,7 @@ class FtlcTranslator : public ResourceObj {
   // Methods that are native, and seen to here.
   bool native_intrinsic(ciBytecodeStream& str, ciMethod* m, Bytecodes::Code bc) {
     if (m->intrinsic_id() == vmIntrinsics::_currentThread) {
-      const V thread = load('j', load('j', _thread, in_bytes(JavaThread::vthread_offset())), 0);
+      const V thread = load_root(load('j', _thread, in_bytes(JavaThread::vthread_offset())));
       const Name r = push('a');
       set(r, thread);
       _not_null[_depth - 1] = true;
@@ -1444,7 +1490,7 @@ class FtlcTranslator : public ResourceObj {
     if (m->intrinsic_id() == vmIntrinsics::_getClass) {
       const Name o = pop('a');
       null_check(o);
-      const V mirror = load('j', load('j', klass_of(get(o)), in_bytes(Klass::java_mirror_offset())), 0);
+      const V mirror = load_root(load('j', klass_of(get(o)), in_bytes(Klass::java_mirror_offset())));
       const Name c = push('a');
       set(c, mirror);
       _not_null[_depth - 1] = true;
@@ -2271,7 +2317,7 @@ void FtlcTranslator::write_fast(const Loop& l) {
     const Ahead& a = _ahead.at(n);
     V at;
     if (a.object < 0) {
-      at = load('a', pointer(a.base), 0);
+      at = load_root(pointer(a.base));
     } else {
       const Name object = name(max_stack + a.object, 'a');
       if (a.index >= 0) {
@@ -2540,8 +2586,17 @@ bool FtlcTranslator::run() {
   if (!_method->is_static()) ins(ftlc_arg, 0, 0, 0, object);
   for (int i = 0; i < args.length(); i++) ins(ftlc_arg, 0, 0, 0, args.at(i));
   ins(ftlc_arg, 0, 0, 0, told);
-  const V r = ins(ftlc_call_own, type_of(ret), 0, 0, _number, 2 + !_method->is_static() + args.length());
+  V r = ins(ftlc_call_own, type_of(ret), 0, 0, _number, 2 + !_method->is_static() + args.length());
   store(_thread, innermost, load('j', activation, offset_of(FtlcActivation, previous)), 8);
+  if (ret == 'a' && FtlcCompiler::frames_are_watched()) {
+    const int v = new_variable(), done = new_label();
+    set(v, constant('j', 0));
+    branch_if(is_null(r), done);
+    branch_if(pending(), done);
+    set(v, call(FTLC_VM(local), 'j', _thread, r));
+    label(done);
+    r = get(v, 'j');
+  }
   ins(ftlc_ret, 0, 0, 0, ret == 'v' ? -1 : r);
   for (int i = 0; i < _code.length(); i++) _unit->ins.append(_code.at(i));
   return true;
@@ -2589,13 +2644,12 @@ static void print_instructions(outputStream* o, const GrowableArray<FtlcJitIns>&
   }
 }
 
+bool FtlcCompiler::frames_are_watched() {
+  return UseZGC || UseShenandoahGC;
+}
+
 void FtlcCompiler::initialize() {
   if (!UseFtlc || FtlcLibrary::is_loaded()) return;
-  // The code reads references as they are. Collectors that work beside the program want to be told.
-  if (BarrierSet::barrier_set()->kind() != BarrierSet::CardTableBarrierSet) {
-    UseFtlc = false;
-    return;
-  }
   if (!FtlcLibrary::load()) UseFtlc = false;
 }
 
@@ -2703,6 +2757,7 @@ bool FtlcCompiler::compile(ciEnv* env, ciMethod* method) {
 
 void FtlcFrames::oops_do(JavaThread*, OopClosure*) {}
 const FtlcActivation* FtlcFrames::activation(const JavaThread*, const frame&) { return nullptr; }
+bool FtlcCompiler::frames_are_watched() { return false; }
 void FtlcCompiler::initialize() {}
 bool FtlcCompiler::compile(ciEnv*, ciMethod*) { return false; }
 
