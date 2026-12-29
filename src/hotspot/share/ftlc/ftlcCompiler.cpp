@@ -518,6 +518,8 @@ class FtlcTranslator : public ResourceObj {
   GrowableArray<Ahead> _ahead;
   bool _references_change;         // the loop stores references
 
+  // The operand pushed last, until it is set. What it has till then may be from long ago: not for the collector to see.
+  int _unset;
   int _origin[256];                // per operand: the local it was loaded from, or -1
   bool _not_null[256];             // per operand
   bool _local_not_null[200];
@@ -588,6 +590,7 @@ class FtlcTranslator : public ResourceObj {
     }
     _used[_depth][type_index(t)] = true;
     _origin[_depth] = -1, _not_null[_depth] = false;
+    _unset = _depth;
     _stack[_depth++] = t;
     return name(_depth - 1, t);
   }
@@ -628,7 +631,10 @@ class FtlcTranslator : public ResourceObj {
   V get(int variable, char t) { return ins(ftlc_get, type_of(t), 0, 0, variable); }
   void set(int variable, V v) { ins(ftlc_set, 0, 0, 0, variable, v); }
   V get(const Name& n) { return get(n.variable(), n.t); }
-  void set(const Name& n, V v) { set(n.variable(), v); }
+  void set(const Name& n, V v) {
+    if (n.k == _unset) _unset = -1;
+    set(n.variable(), v);
+  }
   V length(const Name& n) { return get(n.k * per_place + 5, 'i'); }
   void set_length(const Name& n, V v) { set(n.k * per_place + 5, v); }
   V load(char t, V at, jlong offset) { return ins(ftlc_load, type_of(t), t == 'i' || t == 'f' ? 4 : 8, 1, at, 0, 0, offset); }
@@ -747,7 +753,7 @@ class FtlcTranslator : public ResourceObj {
     }
     _saved.clear();
     for (int k = 0; k < max_stack + max_locals; k++)
-      if (_used[k][4] && (k < max_stack ? k < _depth && _stack[k] == 'a' : live[k - max_stack])) _saved.append(k);
+      if (_used[k][4] && (k < max_stack ? k < _depth && k != _unset && _stack[k] == 'a' : live[k - max_stack])) _saved.append(k);
     if (_saved.length() == 0) return;
     const V f = area(0, (int)offset_of(FtlcReferences, references) + _references * wordSize), a = active();
     store(f, offset_of(FtlcReferences, count), constant('j', _saved.length()), 8);
@@ -1199,6 +1205,7 @@ class FtlcTranslator : public ResourceObj {
       const Name o = pop('a');
       if (clone) null_check(o);
       const Name r = push('a');
+      _unset = -1;                  // the operand
       save();
       at(_bci);
       const V a = clone ? call(FTLC_VM(clone_array), 'a', _thread, get(o)) : call(FTLC_VM(new_array_of), 'a', _thread, get(o), length);
@@ -1466,6 +1473,7 @@ class FtlcTranslator : public ResourceObj {
 
     auto direct = [&](const Target& t) {
       FtlcTranslator* f = t.function;
+      if (k != 'v') _unset = result.k;
       if (f->_stores) _stores = true;
       if (!f->_recursive) {
         if (f->_moves) _fast_fails = _moves = true;
@@ -1519,6 +1527,7 @@ class FtlcTranslator : public ResourceObj {
       label(done);
       return;
     }
+    if (k != 'v') _unset = result.k;
     save();
     const V a = in_memory(args, types, true);
     const V r = call(FTLC_VM(call), 'j', _thread, pointer(_scope), constant('i', _bci), pointer(s->call), a);
@@ -1761,6 +1770,7 @@ void FtlcTranslator::leave_with(char t) {
 void FtlcTranslator::instruction(ciBytecodeStream& str) {
   const Bytecodes::Code bc = str.cur_bc();
   _ends = false;
+  _unset = -1;
   switch (bc) {
     case Bytecodes::_nop: break;
     case Bytecodes::_aconst_null: { const Name r = push('a'); set(r, constant('j', 0)); keep(r, false); break; }
@@ -2060,6 +2070,7 @@ void FtlcTranslator::instruction(ciBytecodeStream& str) {
       if (!will_link) {
         const Name a = pop('a');
         push('a');
+        _unset = -1;
         const int done = new_label();
         branch_if(is_null(get(a)), done);
         is_of_unresolved(str, a, true);
@@ -2070,6 +2081,7 @@ void FtlcTranslator::instruction(ciBytecodeStream& str) {
       const int from = _depth > 0 ? _origin[_depth - 1] : -1;
       const Name a = pop('a');
       push('a');
+      _unset = -1;
       _not_null[_depth - 1] = not_null, _origin[_depth - 1] = from;
       // Most often it is of exactly that class.
       const V o = get(a);
@@ -2452,6 +2464,7 @@ bool FtlcTranslator::translate_method() {
     if (!_dispatches[b]) continue;
     _bci = b, _depth = 0;
     label(label_dispatch(b), true);
+    _unset = -1;
     save(b);
     _moves = true;
     const V h = call(FTLC_VM(find_handler), 'i', _thread, pointer(_method->get_Method()), constant('i', b));
