@@ -2246,8 +2246,10 @@ nmethod* SharedRuntime::generate_native_wrapper(MacroAssembler* masm,
   // get JNIEnv* which is first argument to native
   __ lea(c_rarg0, Address(r15_thread, in_bytes(JavaThread::jni_environment_offset())));
 
-  // Now set thread in native
-  __ movl(Address(r15_thread, JavaThread::thread_state_offset()), _thread_in_native);
+  // Now set thread in native. What ftlc compiled runs in the VM, and is waited for as such: that needs no fences, nor to
+  // look for a safepoint after it.
+  const bool is_ftlc = function != nullptr;
+  __ movl(Address(r15_thread, JavaThread::thread_state_offset()), is_ftlc ? _thread_in_vm : _thread_in_native);
 
   __ call(RuntimeAddress(native_func));
 
@@ -2280,6 +2282,7 @@ nmethod* SharedRuntime::generate_native_wrapper(MacroAssembler* masm,
   //     VM thread changes sync state to synchronizing and suspends threads for GC.
   //     Thread A is resumed to finish this native method, but doesn't block here since it
   //     didn't see any synchronization is progress, and escapes.
+  if (!is_ftlc) {
   __ movl(Address(r15_thread, JavaThread::thread_state_offset()), _thread_in_native_trans);
 
   // Force this write out before the read below
@@ -2318,6 +2321,7 @@ nmethod* SharedRuntime::generate_native_wrapper(MacroAssembler* masm,
     // Restore any method result value
     restore_native_result(masm, ret_type, stack_slots);
     __ bind(Continue);
+  }
   }
 
   // change thread state
@@ -2408,7 +2412,7 @@ nmethod* SharedRuntime::generate_native_wrapper(MacroAssembler* masm,
   __ reset_last_Java_frame(false);
 
   // Unbox oop result, e.g. JNIHandles::resolve value.
-  if (is_reference_type(ret_type)) {
+  if (is_reference_type(ret_type) && !is_ftlc) {
     __ resolve_jobject(rax /* value */,
                        rcx /* tmp */);
   }

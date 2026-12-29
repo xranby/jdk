@@ -45,7 +45,7 @@
           "Print what ftlc compiles, and why not")                          \
                                                                             \
   product(bool, PrintFtlcSource, false,                                     \
-          "Print the instructions that ftlc is given")                      \
+          "Print the instructions that ftlc is given, and its code")        \
                                                                             \
   /* Printing */                                                            \
   develop(bool, PrintC1Statistics, false,                                   \
