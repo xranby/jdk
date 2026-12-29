@@ -34,10 +34,10 @@
 #include "code/vtableStubs.hpp"
 #include "compiler/oopMap.hpp"
 #include "ftlc/ftlcCompiler.hpp"
-#include "gc/shared/collectedHeap.hpp"
-#include "gc/shared/gcLocker.hpp"
 #include "gc/shared/barrierSet.hpp"
 #include "gc/shared/barrierSetAssembler.hpp"
+#include "gc/shared/collectedHeap.hpp"
+#include "gc/shared/gcLocker.hpp"
 #include "interpreter/interpreter.hpp"
 #include "logging/log.hpp"
 #include "memory/resourceArea.hpp"
@@ -1748,7 +1748,8 @@ static void gen_special_dispatch(MacroAssembler* masm,
 // block and the check for pending exceptions it's impossible for them
 // to be thrown.
 //
-nmethod* SharedRuntime::generate_native_wrapper(MacroAssembler* masm,
+// function: to call instead of the method's, or null.
+nmethod* SharedRuntime::generate_wrapper(MacroAssembler* masm,
                                                 const methodHandle& method,
                                                 int compile_id,
                                                 BasicType* in_sig_bt,
@@ -2581,6 +2582,15 @@ nmethod* SharedRuntime::generate_native_wrapper(MacroAssembler* masm,
                                             oop_maps);
 
   return nm;
+}
+
+nmethod* SharedRuntime::generate_native_wrapper(MacroAssembler* masm,
+                                                const methodHandle& method,
+                                                int compile_id,
+                                                BasicType* in_sig_bt,
+                                                VMRegPair* in_regs,
+                                                BasicType ret_type) {
+  return generate_wrapper(masm, method, compile_id, in_sig_bt, in_regs, ret_type, nullptr);
 }
 
 // this function returns the adjust size (in number of words) to a c2i adapter

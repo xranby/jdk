@@ -38,17 +38,19 @@
 #include "memory/resourceArea.hpp"
 #include "oops/access.inline.hpp"
 #include "oops/compressedOops.hpp"
+#include "oops/constantPool.inline.hpp"
 #include "oops/instanceKlass.inline.hpp"
 #include "oops/klassVtable.hpp"
 #include "oops/objArrayOop.inline.hpp"
 #include "oops/oop.inline.hpp"
+#include "oops/resolvedIndyEntry.hpp"
 #include "prims/jvmtiExport.hpp"
 #include "runtime/frame.inline.hpp"
 #include "runtime/handles.inline.hpp"
 #include "runtime/interfaceSupport.inline.hpp"
 #include "runtime/javaCalls.hpp"
 #include "runtime/javaThread.inline.hpp"
-#include "runtime/jniHandles.hpp"
+#include "runtime/jniHandles.inline.hpp"
 #include "runtime/mutexLocker.hpp"
 #include "runtime/safepointMechanism.hpp"
 #include "runtime/sharedRuntime.hpp"
@@ -61,7 +63,15 @@
 #include "gc/g1/g1HeapRegion.hpp"
 #include "gc/g1/g1ThreadLocalData.hpp"
 #endif
-#if defined(LINUX) && defined(_LP64)
+#if INCLUDE_SHENANDOAHGC
+#include "gc/shenandoah/shenandoahHeap.hpp"
+#include "gc/shenandoah/shenandoahThreadLocalData.hpp"
+#endif
+#if INCLUDE_ZGC
+#include "gc/z/zAddress.hpp"
+#include "gc/z/zThreadLocalData.hpp"
+#endif
+#if INCLUDE_FTLC
 
 // ---------------------------------------------------------------------------------------------------
 // What the compiled code calls. T is the JavaThread.
@@ -467,6 +477,7 @@ class FtlcTranslator : public ResourceObj {
   bool _throws, _moves;    // moves objects: a safepoint
   bool _stores;            // references into objects
   bool _recursive;
+  bool _done;
   bool _overflows;         // the stack: it, or what it calls, calls itself
 
   // A call, and what it may turn out to be of.
@@ -498,7 +509,6 @@ class FtlcTranslator : public ResourceObj {
   ciMethod* _method;
   const int _number;
   GrowableArray<FtlcJitIns> _code;
-  bool _done;
   int _labels, _temporaries, _areas;
   int _references;         // how many variables are
   char** _stacks;          // per bci: the types on the operand stack, or null if not reached
@@ -874,16 +884,45 @@ class FtlcTranslator : public ResourceObj {
   }
   // A reference in memory.
   V load_reference(V at, jlong offset) {
-    if (FtlcCompiler::frames_are_watched()) return call(FTLC_VM(load_field), 'a', plus(at, offset));
+    if (FtlcCompiler::frames_are_watched()) return load_watched(at, offset);
+    return load_reference_plain(at, offset);
+  }
+  V load_reference_plain(V at, jlong offset) {
     if (!UseCompressedOops) return load('a', at, offset);
     const V n = load_u4(at, offset);
     const V whole = CompressedOops::shift() == 0 ? n : op(ftlc_shl, n, constant('j', CompressedOops::shift()));
     if (CompressedOops::base() == nullptr) return whole;
     return op(ftlc_select, is_null(n), constant('j', 0), op(ftlc_add, whole, pointer(CompressedOops::base())));
   }
+  // With a look at whether the collector has something to do with it, which is seldom.
+  V load_watched(V at, jlong offset, bool in_heap = true) {
+    const int o = new_variable(), by_the_way = new_label(), done = new_label();
+#if INCLUDE_ZGC
+    if (UseZGC) {
+      // It has colors in its lowest bits. How many changes, but only at safepoints.
+      const V colored = load('j', at, offset);
+      const V bad = op(ftlc_and, colored, load('j', _thread, in_bytes(ZThreadLocalData::load_bad_mask_offset())));
+      branch_if(op(ftlc_ne, bad, constant('j', 0)), by_the_way);
+      set(o, op(ftlc_shr, colored, load('j', pointer(&ZPointerLoadShift), 0)));
+    }
+#endif
+#if INCLUDE_SHENANDOAHGC
+    if (UseShenandoahGC) {
+      const V state = ins(ftlc_load, ftlc_i32, 1, 0, _thread, 0, 0, in_bytes(ShenandoahThreadLocalData::gc_state_offset()));
+      const V matters = in_heap ? op(ftlc_and, state, constant('i', ShenandoahHeap::HAS_FORWARDED)) : state;
+      branch_if(op(ftlc_ne, matters, constant('i', 0)), by_the_way);
+      set(o, in_heap ? load_reference_plain(at, offset) : load('a', at, offset));
+    }
+#endif
+    jump_to(done);
+    label(by_the_way, true);
+    set(o, in_heap ? call(FTLC_VM(load_field), 'a', plus(at, offset)) : call(FTLC_VM(load_root), 'a', plus(at, offset)));
+    label(done);
+    return get(o, 'a');
+  }
   // One that the VM keeps outside the heap.
   V load_root(V at) {
-    return FtlcCompiler::frames_are_watched() ? call(FTLC_VM(load_root), 'a', at) : load('a', at, 0);
+    return FtlcCompiler::frames_are_watched() ? load_watched(at, 0, false) : load('a', at, 0);
   }
   // With what the collector wants to know of it.
   void store_reference(V object, int offset, V v) {
@@ -900,6 +939,19 @@ class FtlcTranslator : public ResourceObj {
       store_plain(object, offset, v);
       jump_to(done);
       label(by_the_way);
+      call(FTLC_VM(store_field), 'v', object, constant('i', offset), v);
+      label(done);
+      return;
+    }
+#endif
+#if INCLUDE_SHENANDOAHGC
+    if (kind == BarrierSet::ShenandoahBarrierSet && strcmp(ShenandoahGCMode, "generational") != 0) {
+      const int by_the_way = new_label(), done = new_label();
+      const V state = ins(ftlc_load, ftlc_i32, 1, 0, _thread, 0, 0, in_bytes(ShenandoahThreadLocalData::gc_state_offset()));
+      branch_if(op(ftlc_ne, state, constant('i', 0)), by_the_way);
+      store_plain(object, offset, v);
+      jump_to(done);
+      label(by_the_way, true);
       call(FTLC_VM(store_field), 'v', object, constant('i', offset), v);
       label(done);
       return;
@@ -1787,7 +1839,7 @@ class FtlcTranslator : public ResourceObj {
  public:
   FtlcTranslator(FtlcUnit* unit, FtlcTranslator* caller, ciMethod* method, int bci, bool in_loop)
     : _unit(unit), _caller(caller), _scope(NEW_C_HEAP_OBJ(FtlcScope, mtCompiler)), _in_loop(in_loop), _failure(nullptr),
-      _throws(false), _moves(false), _stores(false), _recursive(false), _overflows(false), _done(false), _method(method), _number(unit->functions++), _fast(nullptr) {
+      _throws(false), _moves(false), _stores(false), _recursive(false), _done(false), _overflows(false), _method(method), _number(unit->functions++), _fast(nullptr) {
     _scope->method = method->get_Method(), _scope->bci = bci, _scope->caller = caller != nullptr ? caller->_scope : nullptr;
   }
   const char* failure() const { return _failure; }
@@ -2753,7 +2805,7 @@ bool FtlcCompiler::compile(ciEnv* env, ciMethod* method) {
   return true;
 }
 
-#else // LINUX && _LP64
+#else // INCLUDE_FTLC
 
 void FtlcFrames::oops_do(JavaThread*, OopClosure*) {}
 const FtlcActivation* FtlcFrames::activation(const JavaThread*, const frame&) { return nullptr; }
@@ -2761,4 +2813,4 @@ bool FtlcCompiler::frames_are_watched() { return false; }
 void FtlcCompiler::initialize() {}
 bool FtlcCompiler::compile(ciEnv*, ciMethod*) { return false; }
 
-#endif // LINUX && _LP64
+#endif // INCLUDE_FTLC

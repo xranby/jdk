@@ -42,8 +42,8 @@
 #include "gc/shared/collectedHeap.hpp"
 #include "interpreter/interpreter.hpp"
 #include "interpreter/interpreterRuntime.hpp"
-#include "jvm.h"
 #include "jfr/jfrEvents.hpp"
+#include "jvm.h"
 #include "logging/log.hpp"
 #include "memory/resourceArea.hpp"
 #include "memory/universe.hpp"
@@ -80,8 +80,8 @@
 #include "utilities/dtrace.hpp"
 #include "utilities/events.hpp"
 #include "utilities/globalDefinitions.hpp"
-#include "utilities/resourceHash.hpp"
 #include "utilities/macros.hpp"
+#include "utilities/resourceHash.hpp"
 #include "utilities/xmlstream.hpp"
 #ifdef COMPILER1
 #include "c1/c1_Runtime1.hpp"
@@ -3098,6 +3098,7 @@ bool AdapterHandlerEntry::compare_code(AdapterHandlerEntry* other) {
 #endif
 
 
+#if INCLUDE_FTLC
 bool AdapterHandlerLibrary::create_ftlc_wrapper(const methodHandle& method, address function, int compile_id) {
   ResourceMark rm;
   CodeCache::gc_on_allocation();
@@ -3116,7 +3117,7 @@ bool AdapterHandlerLibrary::create_ftlc_wrapper(const methodHandle& method, addr
   AdapterSignatureIterator si(method->signature(), method->constMethod()->fingerprint(), method->is_static(), size);
   BasicType* sig_bt = si.basic_types();
   SharedRuntime::java_calling_convention(sig_bt, regs, size);
-  nmethod* nm = SharedRuntime::generate_native_wrapper(&_masm, method, compile_id, sig_bt, regs, si.return_type(), function);
+  nmethod* nm = SharedRuntime::generate_wrapper(&_masm, method, compile_id, sig_bt, regs, si.return_type(), function);
   if (nm == nullptr) return false;
   nm->set_ftlc_method(CompLevel_simple);
   MutexLocker pl(NMethodState_lock, Mutex::_no_safepoint_check_flag);
@@ -3124,6 +3125,7 @@ bool AdapterHandlerLibrary::create_ftlc_wrapper(const methodHandle& method, addr
   method->set_code(method, nm);
   return true;
 }
+#endif // INCLUDE_FTLC
 
 /**
  * Create a native wrapper for this native method.  The wrapper converts the

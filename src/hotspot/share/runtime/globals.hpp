@@ -791,6 +791,15 @@ const int ObjectAlignmentInBytes = 8;
           "Application will install primary signal handlers for the JVM "   \
           "(Unix only)")                                                    \
                                                                             \
+  product(bool, UseFtlc, true,                                              \
+          "Compile methods that compute with ftlc, if the VM has it")       \
+                                                                            \
+  product(bool, PrintFtlc, false,                                           \
+          "Print what ftlc compiles, and why not")                          \
+                                                                            \
+  product(bool, PrintFtlcSource, false,                                     \
+          "Print the instructions that ftlc is given, and its code")        \
+                                                                            \
   product(bool, UseSignalChaining, true,                                    \
           "Use signal-chaining to invoke signal handlers installed "        \
           "by the application (Unix only)")                                 \

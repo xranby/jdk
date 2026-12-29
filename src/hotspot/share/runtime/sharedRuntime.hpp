@@ -28,6 +28,7 @@
 #include "classfile/compactHashtable.hpp"
 #include "code/codeBlob.hpp"
 #include "code/vmreg.hpp"
+#include "ftlc/ftlcCompiler.hpp"
 #include "interpreter/linkResolver.hpp"
 #include "memory/allStatic.hpp"
 #include "memory/metaspaceClosure.hpp"
@@ -538,8 +539,17 @@ class SharedRuntime: AllStatic {
                                           int compile_id,
                                           BasicType* sig_bt,
                                           VMRegPair* regs,
-                                          BasicType ret_type,
-                                          address function = nullptr);  // instead of the method's
+                                          BasicType ret_type);
+#if defined(AMD64)
+  // The same, that calls this function, if given: what ftlc made of a method that is not native.
+  static nmethod* generate_wrapper(MacroAssembler* masm,
+                                   const methodHandle& method,
+                                   int compile_id,
+                                   BasicType* sig_bt,
+                                   VMRegPair* regs,
+                                   BasicType ret_type,
+                                   address function);
+#endif
 
   // A compiled caller has just called the interpreter, but compiled code
   // exists.  Patch the caller so he no longer calls into the interpreter.

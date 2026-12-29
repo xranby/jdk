@@ -19,6 +19,13 @@
 #include "memory/allStatic.hpp"
 #include "utilities/globalDefinitions.hpp"
 
+// Where the VM may have ftlc: it is made for this, and stands in for C1.
+#if defined(LINUX) && defined(AMD64) && defined(COMPILER1)
+#define INCLUDE_FTLC 1
+#else
+#define INCLUDE_FTLC 0
+#endif
+
 class ciEnv;
 class ciMethod;
 

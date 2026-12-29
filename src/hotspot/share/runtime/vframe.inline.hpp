@@ -25,10 +25,10 @@
 #ifndef SHARE_RUNTIME_VFRAME_INLINE_HPP
 #define SHARE_RUNTIME_VFRAME_INLINE_HPP
 
-#include "ftlc/ftlcFrames.hpp"
 #include "runtime/vframe.hpp"
 
 #include "classfile/javaClasses.inline.hpp"
+#include "ftlc/ftlcFrames.hpp"
 #include "oops/stackChunkOop.inline.hpp"
 #include "runtime/continuationJavaClasses.inline.hpp"
 #include "runtime/frame.inline.hpp"
