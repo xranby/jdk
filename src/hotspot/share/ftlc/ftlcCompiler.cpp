@@ -40,6 +40,7 @@
 #include "oops/klassVtable.hpp"
 #include "oops/objArrayOop.inline.hpp"
 #include "oops/oop.inline.hpp"
+#include "prims/jvmtiExport.hpp"
 #include "runtime/frame.inline.hpp"
 #include "runtime/handles.inline.hpp"
 #include "runtime/interfaceSupport.inline.hpp"
@@ -72,7 +73,9 @@ struct FtlcCode : public CHeapObj<mtCompiler> {
 struct FtlcCall : public CHeapObj<mtCompiler> {
   FtlcCode* code;
   Method* method;          // as resolved
-  bool is_static, is_exact;
+  bool is_static, is_exact, is_slow;
+  BasicType result;        // as the call stub wants it
+  int slots;
 };
 
 // One on a path that ends in a throw, or that had never been made when the code was. It is looked up by its place in the
@@ -147,9 +150,43 @@ class FtlcRuntime : AllStatic {
     if (code != nullptr && Atomic::add(&code->calls, 1) == too_many_calls) give_up(T, code);
   }
   // Calls what is not inlined. The arguments are 8 bytes each, as is the result.
+  // The method a call is of, or null if that takes checks and maybe errors.
+  static Method* select(FtlcCall* c, oop receiver) {
+    Method* m = c->method;
+    if (c->is_static || c->is_exact) return m;
+    Klass* k = receiver->klass();
+    Method* selected = nullptr;
+    if (m->method_holder()->is_interface()) {
+      bool found = false;
+      if (k->is_instance_klass() && m->has_itable_index())
+        selected = InstanceKlass::cast(k)->method_at_itable_or_null(m->method_holder(), m->itable_index(), found);
+    } else if (m->has_vtable_index()) {
+      selected = k->method_at_vtable(m->vtable_index());
+    } else {
+      selected = m;
+    }
+    return selected == nullptr || selected->is_abstract() || (m->method_holder()->is_interface() && !selected->is_public()) ? nullptr : selected;
+  }
+  // a: the arguments as the call stub has them, in slots as on the interpreter's stack.
   static jlong call(JavaThread* THREAD, FtlcScope* scope, int bci, FtlcCall* c, jlong* a) {
     at(THREAD, scope, bci);
     count(THREAD, c->code);
+    const oop receiver = c->is_static ? (oop)nullptr : cast_to_oop((void*)a[0]);
+    Method* const m = select(c, receiver);
+    // Most often there is nothing to do but to go there: no safepoint, so the references stay as they are, and no lack of stack.
+    if (m != nullptr && !SafepointMechanism::local_poll_armed(THREAD) && !c->is_slow && THREAD->stack_overflow_state()->stack_guards_enabled()
+        && os::current_stack_pointer() > THREAD->stack_overflow_state()->shadow_zone_safe_limit()) {
+      jlong value = 0;
+      JavaValue result(c->result);
+      {
+        JavaCallWrapper link(THREAD, m, receiver, &result);
+        StubRoutines::call_stub()((address)&link, (intptr_t*)&value, c->result, m, m->from_interpreted_entry(), (intptr_t*)a, c->slots, THREAD);
+      }
+      return c->result == T_INT ? (jlong)*(jint*)&value : value;
+    }
+    return call_slowly(THREAD, c, a);
+  }
+  static jlong call_slowly(JavaThread* THREAD, FtlcCall* c, jlong* a) {
     HandleMark hm(THREAD);
     methodHandle m(THREAD, c->method);
     JavaCallArguments arguments(m->size_of_parameters());
@@ -159,33 +196,26 @@ class FtlcRuntime : AllStatic {
       receiver = Handle(THREAD, cast_to_oop((void*)a[n++]));
       arguments.push_oop(receiver);
     }
-    for (SignatureStream ss(m->signature()); !ss.at_return_type(); ss.next()) push(THREAD, &arguments, ss.type(), a[n++]);
+    for (SignatureStream ss(m->signature()); !ss.at_return_type(); ss.next()) {
+      const BasicType t = ss.type();
+      n += type2size[t];
+      push(THREAD, &arguments, t, a[n - 1]);
+    }
     JavaValue result(m->result_type());
-    if (!c->is_static && !c->is_exact) {
+    Method* const selected = select(c, receiver());
+    if (selected != nullptr) {
+      m = methodHandle(THREAD, selected);
+    } else {
+      // With all the checks and errors there are.
       Klass* k = receiver->klass();
-      Method* selected = nullptr;
+      CallInfo info;
+      LinkInfo link(m->method_holder(), m->name(), m->signature());
       if (m->method_holder()->is_interface()) {
-        bool found = false;
-        if (k->is_instance_klass() && m->has_itable_index())
-          selected = InstanceKlass::cast(k)->method_at_itable_or_null(m->method_holder(), m->itable_index(), found);
-      } else if (m->has_vtable_index()) {
-        selected = k->method_at_vtable(m->vtable_index());
+        LinkResolver::resolve_interface_call(info, receiver, k, link, true, CHECK_0);
       } else {
-        selected = m();
+        LinkResolver::resolve_virtual_call(info, receiver, k, link, true, CHECK_0);
       }
-      if (selected == nullptr || selected->is_abstract() || (m->method_holder()->is_interface() && !selected->is_public())) {
-        // With all the checks and errors there are.
-        CallInfo info;
-        LinkInfo link(m->method_holder(), m->name(), m->signature());
-        if (m->method_holder()->is_interface()) {
-          LinkResolver::resolve_interface_call(info, receiver, k, link, true, CHECK_0);
-        } else {
-          LinkResolver::resolve_virtual_call(info, receiver, k, link, true, CHECK_0);
-        }
-        m = methodHandle(THREAD, info.selected_method());
-      } else {
-        m = methodHandle(THREAD, selected);
-      }
+      m = methodHandle(THREAD, info.selected_method());
     }
     JavaCalls::call(&result, m, &arguments, CHECK_0);
     return returned(result);
@@ -315,6 +345,52 @@ class FtlcRuntime : AllStatic {
   static void store_field(oopDesc* object, int offset, oopDesc* value) {
     cast_to_oop(object)->obj_field_put(offset, cast_to_oop(value));
   }
+  // System.arraycopy if nothing is wrong with it, else 0. Then the method itself is called, which throws what it should.
+  static int copy_array(JavaThread* THREAD, oopDesc* from, int at, oopDesc* to, int to_at, int length) {
+    if (from == nullptr || to == nullptr) return 0;
+    const oop f = cast_to_oop(from), t = cast_to_oop(to);
+    Klass* const k = f->klass();
+    if (k != t->klass() || !k->is_array_klass() || at < 0 || to_at < 0 || length < 0) return 0;
+    if ((juint)at + (juint)length > (juint)arrayOop(f)->length() || (juint)to_at + (juint)length > (juint)arrayOop(t)->length()) return 0;
+    k->copy_array(arrayOop(f), at, arrayOop(t), to_at, length, THREAD);
+    return 1;
+  }
+  // A copy of an array, or null if it is none.
+  static oopDesc* clone_array(JavaThread* THREAD, oopDesc* o) {
+    HandleMark hm(THREAD);
+    if (!cast_to_oop(o)->is_array()) return nullptr;
+    arrayHandle from(THREAD, arrayOop(cast_to_oop(o)));
+    Klass* const k = from->klass();
+    const int length = from->length();
+    arrayOop to;
+    if (k->is_typeArray_klass()) {
+      to = TypeArrayKlass::cast(k)->allocate_common(length, false, CHECK_NULL);
+    } else {
+      to = ObjArrayKlass::cast(k)->allocate(length, CHECK_NULL);
+    }
+    k->copy_array(from(), 0, to, 0, length, THREAD);
+    return to;
+  }
+  // Array.newArray(Class, int), or null if something is wrong with that.
+  static oopDesc* new_array_of(JavaThread* THREAD, oopDesc* mirror, int length) {
+    HandleMark hm(THREAD);
+    if (mirror == nullptr || length < 0) return nullptr;
+    const oop m = cast_to_oop(mirror);
+    if (java_lang_Class::is_primitive(m)) return nullptr;
+    Klass* const k = java_lang_Class::as_Klass(m);
+    if (k->is_array_klass() && ArrayKlass::cast(k)->dimension() >= 254) return nullptr;
+    return oopFactory::new_objArray(k, length, THREAD);
+  }
+  // For a class that was not resolved when the code was made. The object is not null.
+  static int instance_of_seldom(JavaThread* THREAD, oopDesc* object, Method* method, int index, FtlcCode* code, int is_cast) {
+    count(THREAD, code);
+    HandleMark hm(THREAD);
+    Handle o(THREAD, cast_to_oop(object));
+    Klass* const k = method->constants()->klass_at(index, CHECK_0);
+    if (o->klass()->is_subtype_of(k)) return 1;
+    if (is_cast) cast(THREAD, o(), k);
+    return 0;
+  }
   static int instance_of(oopDesc* object, Klass* klass) { return cast_to_oop(object)->klass()->is_subtype_of(klass); }
 };
 
@@ -375,10 +451,13 @@ class FtlcTranslator : public ResourceObj {
   bool _overflows;         // the stack: it, or what it calls, calls itself
 
   // A call, and what it may turn out to be of.
+  // To compare with each takes less than C1 does for any such call, which it looks up.
+  static const int most_targets = 6, most_classes = 8;
+  static const int most_instructions = 8000;
   struct Target {
     FtlcTranslator* function;
     bool by_vtable;        // or by class
-    Klass* classes[4];
+    Klass* classes[most_classes];
     int count;
     Method* method;
   };
@@ -1001,6 +1080,17 @@ class FtlcTranslator : public ResourceObj {
     _resumes[_bci] = true;
     if (_fast != nullptr) jump_to(label_at(_bci));
   }
+  // Of an object that is not null.
+  V is_of_unresolved(ciBytecodeStream& str, const Name& a, bool is_cast) {
+    not_yet();
+    save(_bci);
+    at(_bci);
+    const V is = call(FTLC_VM(instance_of_seldom), 'i', _thread, get(a), pointer(_method->get_Method()), constant('i', str.get_klass_index()),
+                      pointer(counted()), constant('i', is_cast));
+    reload();
+    check_pending();
+    return is;
+  }
   // The address of a reference that stays as long as the method's class does.
   const void* keep_object(ciObject* o) {
     if (!_emitting) return nullptr;
@@ -1069,6 +1159,79 @@ class FtlcTranslator : public ResourceObj {
     return true;
   }
 
+  // Of Unsafe: at an address, or in an object. What is not an instruction or two is left out, as is what is volatile.
+  bool unsafe(ciMethod* m) {
+    BasicType t;
+    bool put = false;
+    switch (m->intrinsic_id()) {
+#define FTLC_UNSAFE(name, type) \
+      case vmIntrinsics::_get##name: t = type; break; \
+      case vmIntrinsics::_put##name: t = type, put = true; break;
+      FTLC_UNSAFE(Boolean, T_BOOLEAN) FTLC_UNSAFE(Byte, T_BYTE) FTLC_UNSAFE(Short, T_SHORT) FTLC_UNSAFE(Char, T_CHAR)
+      FTLC_UNSAFE(Int, T_INT) FTLC_UNSAFE(Long, T_LONG) FTLC_UNSAFE(Float, T_FLOAT) FTLC_UNSAFE(Double, T_DOUBLE)
+      // Which x86-64 does as any other.
+      FTLC_UNSAFE(ShortUnaligned, T_SHORT) FTLC_UNSAFE(CharUnaligned, T_CHAR) FTLC_UNSAFE(IntUnaligned, T_INT) FTLC_UNSAFE(LongUnaligned, T_LONG)
+#undef FTLC_UNSAFE
+      default: return false;
+    }
+    const V v = put ? get(pop(kind_of(t))) : 0, offset = get(pop('j')), object = get(pop('a'));
+    null_check(pop('a'));
+    const V at = op(ftlc_add, object, offset);
+    if (put) store(at, 0, t == T_BOOLEAN ? op(ftlc_and, v, constant('i', 1)) : v, type2aelembytes(t));
+    else if (t == T_BOOLEAN) push_value('i', op(ftlc_ne, load(t, at, 0), constant('i', 0)));
+    else push_value(kind_of(t), load(t, at, 0));
+    return true;
+  }
+  // Methods that are native, and seen to here.
+  bool native_intrinsic(ciBytecodeStream& str, ciMethod* m, Bytecodes::Code bc) {
+    if (m->intrinsic_id() == vmIntrinsics::_currentThread) {
+      const V thread = load('j', load('j', _thread, in_bytes(JavaThread::vthread_offset())), 0);
+      const Name r = push('a');
+      set(r, thread);
+      _not_null[_depth - 1] = true;
+      keep(r, false);
+      return true;
+    }
+    const bool clone = m->intrinsic_id() == vmIntrinsics::_clone;
+    if (clone || m->intrinsic_id() == vmIntrinsics::_newArray) {
+      const int depth = _depth, made = new_variable(), done = new_label();
+      const V length = clone ? 0 : get(pop('i'));
+      const Name o = pop('a');
+      if (clone) null_check(o);
+      const Name r = push('a');
+      save();
+      at(_bci);
+      const V a = clone ? call(FTLC_VM(clone_array), 'a', _thread, get(o)) : call(FTLC_VM(new_array_of), 'a', _thread, get(o), length);
+      set(made, a);
+      // The operands stay for the method itself, which sees to what is not as it should be.
+      reload();
+      check_pending();
+      seldom(is_null(get(made, 'a')), [&] {
+        _depth = depth;
+        invoke_seldom(str, bc, m, m->signature());
+        set(made, get(name(_depth - 1, 'a')));
+      });
+      _depth = depth - (clone ? 0 : 1);
+      set(r, get(made, 'a'));
+      keep(r);
+      return true;
+    }
+    if (m->intrinsic_id() != vmIntrinsics::_arraycopy) return unsafe(m);
+    // What is not as it should be is for the method itself.
+    const int depth = _depth;
+    const V length = get(pop('i')), to_at = get(pop('i')), to = get(pop('a')), at = get(pop('i')), from = get(pop('a'));
+    const int done = new_label();
+    _stores = true;
+    branch_if(call(FTLC_VM(copy_array), 'i', _thread, from, at, to, to_at, length), done);
+    label(new_label(), true);
+    _depth = depth;
+    not_yet();
+    if (_fast == nullptr) invoke_seldom(str, bc, m, m->signature());
+    _depth = depth - 5;
+    label(done);
+    return true;
+  }
+
   // ---- Calls
 
   FtlcTranslator* inlined(ciMethod* m, bool in_loop) {
@@ -1087,7 +1250,8 @@ class FtlcTranslator : public ResourceObj {
     _unit->bytecodes += m->code_size();
     if (depth > 8 || _unit->functions >= 100 || _unit->bytecodes > 6000) return nullptr;
     FtlcTranslator* f = new FtlcTranslator(_unit, this, m, _bci, in_loop);
-    if (f->translate()) return f;
+    if (f->translate() && f->_code.length() <= most_instructions / 2) return f;
+    if (f->_failure == nullptr) f->_failure = "too much code";
     if (_unit->refused == nullptr) _unit->refused = m, _unit->reason = f->_failure;
     return nullptr;
   }
@@ -1114,7 +1278,7 @@ class FtlcTranslator : public ResourceObj {
         if (interface && !k->is_subtype_of(holder)) continue;
         // One that may be unloaded could leave its address to another.
         if (k->class_loader_data() != mine && !k->class_loader_data()->is_builtin_class_loader_data()) continue;
-        if (klasses.length() == (interface ? 4 : 64)) return false;
+        if (klasses.length() == (interface ? most_classes : 64)) return false;
         klasses.append(k);
       }
       if (m->get_Method()->has_vtable_index() && !interface)
@@ -1132,7 +1296,7 @@ class FtlcTranslator : public ResourceObj {
       int j = 0;
       while (j < site->targets->length() && site->targets->at(j).method != t->get_Method()) j++;
       if (j == site->targets->length()) {
-        if (j == 3) return false;
+        if (j == most_targets) return false;
         Target target;
         memset(&target, 0, sizeof target);
         target.method = t->get_Method();
@@ -1143,7 +1307,7 @@ class FtlcTranslator : public ResourceObj {
       }
       Target* target = site->targets->adr_at(j);
       if (!target->by_vtable) {
-        if (target->count == 4) return false;
+        if (target->count == most_classes) return false;
         target->classes[target->count++] = klasses.at(i);
       }
     }
@@ -1177,17 +1341,25 @@ class FtlcTranslator : public ResourceObj {
     if (s->through_vm && _failure == nullptr) {
       FtlcCall* c = new FtlcCall();
       c->code = _unit->code, c->method = m->get_Method(), c->is_static = m->is_static(), c->is_exact = s->exact;
+      // Counted if it had better been inlined: another class turned up.
+      if (!all) c->code = nullptr;
+      c->is_slow = !UseInterpreter || JvmtiExport::can_post_interpreter_events();
+      const BasicType t = m->return_type()->basic_type();
+      c->result = is_reference_type(t) ? T_OBJECT : is_subword_type(t) ? T_INT : t;
+      c->slots = m->get_Method()->size_of_parameters();
       s->call = c;
     }
     _sites.append(s);
     return s;
   }
 
-  // Arguments, each in 8 bytes, the last first in args.
-  V in_memory(const GrowableArray<V>& args, const GrowableArray<char>& types) {
-    const V a = area(2 + args.length(), MAX2(args.length(), 1) * wordSize);
+  // Arguments, each in 8 bytes, the last first in args. In slots a long or a double has two, and is in the second.
+  V in_memory(const GrowableArray<V>& args, const GrowableArray<char>& types, bool slots = false) {
+    const V a = slots ? area(2 + 128 + args.length(), MAX2(args.length() * 2, 1) * wordSize)
+                      : area(2 + args.length(), MAX2(args.length(), 1) * wordSize);
     for (int i = args.length() - 1, n = 0; i >= 0; i--, n++) {
       const char t = types.at(i);
+      if (slots && (t == 'j' || t == 'd')) n++;
       store(a, n * wordSize, t == 'i' ? op(ftlc_sext, args.at(i)) : args.at(i), t == 'f' ? 4 : 8);
     }
     return a;
@@ -1261,6 +1433,7 @@ class FtlcTranslator : public ResourceObj {
     if (m->is_static() != (bc == Bytecodes::_invokestatic)) return (void)fail("a method that changed kind");
     if (bc == Bytecodes::_invokespecial && m->intrinsic_id() == vmIntrinsics::_Object_init) return null_check(pop('a'));
     if (m->is_static() && intrinsic(m)) return;
+    if (native_intrinsic(str, m, bc)) return;
     if (m->intrinsic_id() == vmIntrinsics::_getClass) {
       const Name o = pop('a');
       null_check(o);
@@ -1347,7 +1520,7 @@ class FtlcTranslator : public ResourceObj {
       return;
     }
     save();
-    const V a = in_memory(args, types);
+    const V a = in_memory(args, types, true);
     const V r = call(FTLC_VM(call), 'j', _thread, pointer(_scope), constant('i', _bci), pointer(s->call), a);
     reload();
     set_returned(result, k, r, a);
@@ -1862,7 +2035,16 @@ void FtlcTranslator::instruction(ciBytecodeStream& str) {
     case Bytecodes::_instanceof: {
       bool will_link;
       ciKlass* k = str.get_klass(will_link);
-      if (!will_link) { fail("an unresolved class"); break; }
+      if (!will_link) {
+        const Name a = pop('a');
+        const int r = new_variable(), done = new_label();
+        set(r, constant('i', 0));
+        branch_if(is_null(get(a)), done);
+        set(r, is_of_unresolved(str, a, false));
+        label(done);
+        push_value('i', get(r, 'i'));
+        break;
+      }
       const V a = get(pop('a'));
       const int r = new_variable(), done = new_label();
       set(r, constant('i', 0));
@@ -1875,7 +2057,15 @@ void FtlcTranslator::instruction(ciBytecodeStream& str) {
     case Bytecodes::_checkcast: {
       bool will_link;
       ciKlass* k = str.get_klass(will_link);
-      if (!will_link) { fail("an unresolved class"); break; }
+      if (!will_link) {
+        const Name a = pop('a');
+        push('a');
+        const int done = new_label();
+        branch_if(is_null(get(a)), done);
+        is_of_unresolved(str, a, true);
+        label(done);
+        break;
+      }
       const bool not_null = _depth > 0 && _not_null[_depth - 1];
       const int from = _depth > 0 ? _origin[_depth - 1] : -1;
       const Name a = pop('a');
@@ -2298,6 +2488,8 @@ bool FtlcTranslator::run() {
   if (!translate()) return false;
   // If it neither loops nor calls itself, going there and back costs more than it does.
   if (!_unit->loops && !_unit->recurses) return fail("no loop");
+  // Then the compiler would be busy for long, and the others wait.
+  if (_unit->ins.length() > most_instructions) return fail("too much code");
 
   // What the wrapper calls, as it would a native method.
   ciSignature* sig = _method->signature();
@@ -2489,7 +2681,7 @@ bool FtlcCompiler::compile(ciEnv* env, ciMethod* method) {
     ttyLocker ttyl;
     tty->print("ftlc %5.2f ms ", timer.seconds() * 1000);
     method->print_short_name(tty);
-    tty->print_cr("  %d bytes", (int)size);
+    tty->print_cr("  %d bytes from %d instructions", (int)size, unit.ins.length());
   }
   return true;
 }

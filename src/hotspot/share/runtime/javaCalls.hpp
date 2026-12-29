@@ -50,14 +50,18 @@ class JavaCallWrapper: StackObj {
   JavaFrameAnchor  _anchor;                 // last thread anchor state that we must restore
 
   JavaValue*       _result;                 // result value
+  bool             _shares_handles;         // the callee has the same handle block
 
  public:
   // Construction/destruction
    JavaCallWrapper(const methodHandle& callee_method, Handle receiver, JavaValue* result, TRAPS);
+   // From code that ftlc compiled, which has no JNI handles, so the callee uses the same block. No safepoint can be in it.
+   JavaCallWrapper(JavaThread* thread, Method* callee_method, oop receiver, JavaValue* result);
   ~JavaCallWrapper();
 
   // Accessors
   JNIHandleBlock*  handles() const          { return _handles; }
+  bool             shares_handles() const   { return _shares_handles; }
 
   JavaFrameAnchor* anchor(void)             { return &_anchor; }
 

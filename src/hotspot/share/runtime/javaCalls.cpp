@@ -59,6 +59,7 @@ JavaCallWrapper::JavaCallWrapper(const methodHandle& callee_method, Handle recei
   assert(!thread->owns_locks(), "must release all locks when leaving VM");
   guarantee(thread->can_call_java(), "cannot make java calls from the native compiler");
   _result   = result;
+  _shares_handles = false;
 
   // Allocate handle block for Java code. This must be done before we change thread_state to _thread_in_Java_or_stub,
   // since it can potentially block.
@@ -98,6 +99,18 @@ JavaCallWrapper::JavaCallWrapper(const methodHandle& callee_method, Handle recei
 }
 
 
+JavaCallWrapper::JavaCallWrapper(JavaThread* thread, Method* callee_method, oop receiver, JavaValue* result) {
+  _result = result;
+  _callee_method = callee_method;
+  _receiver = receiver;
+  _thread = thread;
+  _handles = thread->active_handles();
+  _shares_handles = true;
+  _anchor.copy(thread->frame_anchor());
+  thread->set_thread_state(_thread_in_Java);
+  thread->frame_anchor()->clear();
+}
+
 JavaCallWrapper::~JavaCallWrapper() {
   assert(_thread == JavaThread::current(), "must still be the same thread");
 
@@ -119,7 +132,7 @@ JavaCallWrapper::~JavaCallWrapper() {
 
   // Release handles after we are marked as being inside the VM again, since this
   // operation might block
-  JNIHandleBlock::release_block(_old_handles, _thread);
+  if (_old_handles != _handles) JNIHandleBlock::release_block(_old_handles, _thread);
 
   if (_thread->has_pending_exception() && _thread->has_last_Java_frame()) {
     // If we get here, the Java code threw an exception that unwound a frame.
@@ -133,7 +146,8 @@ JavaCallWrapper::~JavaCallWrapper() {
 
 void JavaCallWrapper::oops_do(OopClosure* f) {
   f->do_oop((oop*)&_receiver);
-  handles()->oops_do(f);
+  // A block shared with the callee is its to visit, or the thread's: twice would move what is in it twice.
+  if (!shares_handles()) handles()->oops_do(f);
 }
 
 
