@@ -205,7 +205,7 @@ inline void vframeStreamCommon::fill_from_compiled_native_frame() {
   _decode_offset = DebugInformationRecorder::serialized_null;
   _vframe_id = 0;
   _method = nm()->method();
-  _bci = 0;
+  _bci = nm()->is_ftlc_method() && _thread != nullptr ? _thread->ftlc_bci() : 0;
 }
 
 inline bool vframeStreamCommon::fill_from_frame() {

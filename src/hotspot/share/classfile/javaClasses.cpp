@@ -2809,9 +2809,9 @@ void java_lang_Throwable::fill_in_stack_trace(Handle throwable, const methodHand
         }
         nm = cb->as_nmethod();
         assert(nm->method() != nullptr, "must be");
-        if (nm->method()->is_native()) {
+        if (nm->is_native_method()) {
           method = nm->method();
-          bci = 0;
+          bci = nm->is_ftlc_method() ? thread->ftlc_bci() : 0;
         } else {
           PcDesc* pd = nm->pc_desc_at(pc);
           decode_offset = pd->scope_decode_offset();

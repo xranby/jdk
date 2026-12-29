@@ -715,7 +715,7 @@ void nmethod::preserve_callee_argument_oops(frame fr, const RegisterMap *reg_map
     return;
   }
 
-  if (!method()->is_native()) {
+  if (!is_native_method()) {
     address pc = fr.pc();
     bool has_receiver, has_appendix;
     Symbol* signature;
@@ -3025,7 +3025,7 @@ void nmethod::verify_interrupt_point(address call_site, bool is_inline_cache) {
 
 void nmethod::verify_scopes() {
   if( !method() ) return;       // Runtime stubs have no scope
-  if (method()->is_native()) return; // Ignore stub methods.
+  if (is_native_method()) return; // Ignore stub methods.
   // iterate through all interrupt point
   // and verify the debug information is valid.
   RelocIterator iter(this);

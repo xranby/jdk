@@ -1752,7 +1752,8 @@ nmethod* SharedRuntime::generate_native_wrapper(MacroAssembler* masm,
                                                 int compile_id,
                                                 BasicType* in_sig_bt,
                                                 VMRegPair* in_regs,
-                                                BasicType ret_type) {
+                                                BasicType ret_type,
+                                                address function) {
   if (method->is_continuation_native_intrinsic()) {
     int exception_offset = -1;
     OopMapSet* oop_maps = new OopMapSet();
@@ -1834,7 +1835,7 @@ nmethod* SharedRuntime::generate_native_wrapper(MacroAssembler* masm,
                                        in_ByteSize(-1),
                                        nullptr);
   }
-  address native_func = method->native_function();
+  address native_func = function != nullptr ? function : method->native_function();
   assert(native_func != nullptr, "must have function");
 
   // An OopMap for lock (and class if static)

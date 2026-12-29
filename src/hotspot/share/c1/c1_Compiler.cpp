@@ -31,6 +31,7 @@
 #include "c1/c1_Runtime1.hpp"
 #include "c1/c1_ValueType.hpp"
 #include "compiler/compileBroker.hpp"
+#include "ftlc/ftlcCompiler.hpp"
 #include "compiler/compilerDirectives.hpp"
 #include "interpreter/linkResolver.hpp"
 #include "jfr/support/jfrIntrinsics.hpp"
@@ -73,6 +74,7 @@ void Compiler::initialize() {
       // can be shut down.
       set_state(failed);
     } else {
+      FtlcCompiler::initialize();
       set_state(initialized);
     }
   }
@@ -254,6 +256,8 @@ bool Compiler::is_intrinsic_supported(vmIntrinsics::ID id) {
 void Compiler::compile_method(ciEnv* env, ciMethod* method, int entry_bci, bool install_code, DirectiveSet* directive) {
   BufferBlob* buffer_blob = CompilerThread::current()->get_buffer_blob();
   assert(buffer_blob != nullptr, "Must exist");
+  // ftlc first, for the methods it takes
+  if (entry_bci == InvocationEntryBci && install_code && FtlcCompiler::compile(env, method)) return;
   // invoke compilation
   {
     // We are nested here because we need for the destructor

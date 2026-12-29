@@ -38,6 +38,15 @@
                  range,                                                     \
                  constraint)                                                \
                                                                             \
+  product(bool, UseFtlc, true,                                              \
+          "Compile methods that compute with ftlc, if the VM has it")       \
+                                                                            \
+  product(bool, PrintFtlc, false,                                           \
+          "Print what ftlc compiles, and why not")                          \
+                                                                            \
+  product(bool, PrintFtlcSource, false,                                     \
+          "Print the C that ftlc is given")                                 \
+                                                                            \
   /* Printing */                                                            \
   develop(bool, PrintC1Statistics, false,                                   \
           "Print Compiler1 statistics" )                                    \

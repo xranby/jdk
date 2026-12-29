@@ -258,6 +258,7 @@ class nmethod : public CodeBlob {
 
   int          _compile_id;            // which compilation made this nmethod
   CompLevel    _comp_level;            // compilation level (s1)
+  bool         _is_ftlc = false;
   CompilerType _compiler_type;         // which compiler made this nmethod (u1)
 
   // Local state used to keep track of whether unloading is happening or not
@@ -581,8 +582,11 @@ public:
                                      int exception_handler = -1);
 
   Method* method       () const { return _method; }
-  bool is_native_method() const { return _method != nullptr && _method->is_native(); }
-  bool is_java_method  () const { return _method != nullptr && !_method->is_native(); }
+  // Of a method compiled by ftlc, which has the frame of a native method.
+  bool is_ftlc_method  () const { return _is_ftlc; }
+  void set_ftlc_method (CompLevel level) { _is_ftlc = true; _comp_level = level; }
+  bool is_native_method() const { return _method != nullptr && (_method->is_native() || _is_ftlc); }
+  bool is_java_method  () const { return _method != nullptr && !_method->is_native() && !_is_ftlc; }
   bool is_osr_method   () const { return _entry_bci != InvocationEntryBci; }
 
   // Compiler task identification.  Note that all OSR methods

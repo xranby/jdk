@@ -3098,6 +3098,33 @@ bool AdapterHandlerEntry::compare_code(AdapterHandlerEntry* other) {
 #endif
 
 
+bool AdapterHandlerLibrary::create_ftlc_wrapper(const methodHandle& method, address function, int compile_id) {
+  ResourceMark rm;
+  CodeCache::gc_on_allocation();
+  MutexLocker mu(AdapterHandlerLibrary_lock);
+  BufferBlob* buf = buffer_blob();
+  if (method->code() != nullptr || buf == nullptr) return false;
+  CodeBuffer buffer(buf);
+  struct { double data[20]; } locs_buf;
+  struct { double data[20]; } stubs_locs_buf;
+  buffer.insts()->initialize_shared_locs((relocInfo*)&locs_buf, sizeof(locs_buf) / sizeof(relocInfo));
+  buffer.stubs()->initialize_shared_locs((relocInfo*)&stubs_locs_buf, sizeof(stubs_locs_buf) / sizeof(relocInfo));
+  MacroAssembler _masm(&buffer);
+
+  const int size = method->size_of_parameters();
+  VMRegPair* regs = NEW_RESOURCE_ARRAY(VMRegPair, size);
+  AdapterSignatureIterator si(method->signature(), method->constMethod()->fingerprint(), method->is_static(), size);
+  BasicType* sig_bt = si.basic_types();
+  SharedRuntime::java_calling_convention(sig_bt, regs, size);
+  nmethod* nm = SharedRuntime::generate_native_wrapper(&_masm, method, compile_id, sig_bt, regs, si.return_type(), function);
+  if (nm == nullptr) return false;
+  nm->set_ftlc_method(CompLevel_simple);
+  MutexLocker pl(NMethodState_lock, Mutex::_no_safepoint_check_flag);
+  if (!nm->make_in_use()) return false;
+  method->set_code(method, nm);
+  return true;
+}
+
 /**
  * Create a native wrapper for this native method.  The wrapper converts the
  * Java-compiled calling convention to the native convention, handles

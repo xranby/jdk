@@ -538,7 +538,8 @@ class SharedRuntime: AllStatic {
                                           int compile_id,
                                           BasicType* sig_bt,
                                           VMRegPair* regs,
-                                          BasicType ret_type);
+                                          BasicType ret_type,
+                                          address function = nullptr);  // instead of the method's
 
   // A compiled caller has just called the interpreter, but compiled code
   // exists.  Patch the caller so he no longer calls into the interpreter.
@@ -802,6 +803,8 @@ class AdapterHandlerLibrary: public AllStatic {
 
   static AdapterHandlerEntry* new_entry(AdapterFingerPrint* fingerprint);
   static void create_native_wrapper(const methodHandle& method);
+  // Installs a wrapper that calls code made by ftlc from the method's bytecodes. False if there was no room.
+  static bool create_ftlc_wrapper(const methodHandle& method, address function, int compile_id);
   static AdapterHandlerEntry* get_adapter(const methodHandle& method);
   static AdapterHandlerEntry* lookup(int total_args_passed, BasicType* sig_bt);
   static bool generate_adapter_code(AdapterBlob*& adapter_blob,
