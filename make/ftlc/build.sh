@@ -63,7 +63,7 @@ fi
 # make does not know the compiler as something that what it makes depends on.
 if [ -d "build/$conf/hotspot" ] && [ -n "$(find "$FTLC" ${library:+"$library"} -newer "$out/configured" 2>/dev/null)" ]; then
   echo "another ftlc: what it compiled is compiled again"
-  run clean make CONF=$conf clean-hotspot clean-libs clean-launchers
+  run clean make CONF=$conf clean-hotspot clean-native
 fi
 touch "$out/configured"
 echo "make images: classes, libraries, launchers"
