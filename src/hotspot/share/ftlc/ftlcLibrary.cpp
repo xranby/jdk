@@ -16,6 +16,7 @@
 // Build with -DFTLC_EMBEDDED and -DFTLC_LIBRARY='"path"', of libftlcjit.so: see make/ftlc/build.sh.
 #include "ftlc/ftlcCompiler.hpp"
 #include "ftlc/ftlcLibrary.hpp"
+#include "jvm_io.h"
 #include "logging/log.hpp"
 
 #if defined(FTLC_EMBEDDED) && INCLUDE_FTLC

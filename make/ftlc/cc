@@ -1,0 +1,43 @@
+#!/bin/bash
+#
+# ftlc as OpenJDK's makefiles expect gcc and g++ to be: they call it by those names, through links to this file that
+# make/ftlc/build.sh makes. FTLC is the ftlc to use.
+#
+# It tells the version its features correspond to, leaves out what only matters to GNU's tools, and passes on the rest.
+
+for a in "$@"; do
+  case $a in
+    --version|-Wl,--version|-Wl,-version)
+      case $a in
+        --version) echo "$(basename "$0") ($("$FTLC" --version 2>&1 | head -1 | tr -d "()")) 14.2.0" ;;
+        *) echo "GNU ld (ftlc) 2.42" ;;
+      esac
+      echo "Stands in for one of the Free Software Foundation, Inc."
+      exit 0 ;;
+    -dumpversion|-dumpfullversion) echo 14.2.0; exit 0 ;;
+    -dumpmachine) echo x86_64-linux-gnu; exit 0 ;;
+  esac
+done
+
+here=$(dirname "$(readlink -f "$0")")
+shared= undefs=-Wl,-z,undefs
+args=() headers=(-isystem "$here/include")
+while [ $# -gt 0 ]; do
+  case $1 in
+    -Xlinker) shift ;;
+    -shared) shared=1; args+=("$1") ;;
+    -Wl,-z,defs) undefs= ;;
+    -Wl,--exclude-libs*|-Wl,--gc-sections|-Wl,--undefined=*|-Wl,--hash-style=*|-Wl,-O*|-Wl,--no-as-needed|-Wl,--as-needed) ;;
+    -Wl,-z,*|-Wl,--allow-shlib-undefined|-Wl,--build-id*|-fuse-ld=*) ;;
+    -fno-lifetime-dse|-flifetime-dse=*|-fcheck-new|-fmacro-prefix-map=*|-fgcse-after-reload|-frandom-seed=*|-ffile-prefix-map=*|-fno-var-tracking-assignments) ;;
+    -fstack-protector*|-fstack-clash-protection|-fcf-protection*|-mstackrealign|-fno-omit-frame-pointer) ;;
+    -g|-g[0-9]|-gdwarf*|-gstrict-dwarf|-pipe|-m64|-fPIC|-fpic|-W*[!,]) case $1 in -Wl,*) args+=("$1") ;; esac ;;
+    -*) args+=("$1") ;;
+    *) args+=("$1"); [[ $1 = */src/hotspot/* || $1 = */libjvm/* ]] && headers=() ;;
+  esac
+  shift
+done
+# A library may use what only others that are loaded have, unless it is said to have all.
+[ -n "$shared" ] && [ -n "$undefs" ] && args+=("$undefs")
+# ftlc has headers of its own for the system, but not for other libraries.
+exec "$FTLC" -w "${args[@]}" "${headers[@]}" -idirafter /usr/include -idirafter /usr/include/x86_64-linux-gnu

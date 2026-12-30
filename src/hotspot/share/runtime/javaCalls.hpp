@@ -59,6 +59,14 @@ class JavaCallWrapper: StackObj {
    JavaCallWrapper(JavaThread* thread, Method* callee_method, oop receiver, JavaValue* result);
   ~JavaCallWrapper();
 
+  // For the stub that does the same as the constructor from ftlc's code and the destructor.
+  static ByteSize thread_offset()         { return byte_offset_of(JavaCallWrapper, _thread); }
+  static ByteSize handles_offset()        { return byte_offset_of(JavaCallWrapper, _handles); }
+  static ByteSize callee_method_offset()  { return byte_offset_of(JavaCallWrapper, _callee_method); }
+  static ByteSize receiver_offset()       { return byte_offset_of(JavaCallWrapper, _receiver); }
+  static ByteSize anchor_offset()         { return byte_offset_of(JavaCallWrapper, _anchor); }
+  static ByteSize shares_handles_offset() { return byte_offset_of(JavaCallWrapper, _shares_handles); }
+
   // Accessors
   JNIHandleBlock*  handles() const          { return _handles; }
   bool             shares_handles() const   { return _shares_handles; }

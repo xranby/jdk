@@ -549,6 +549,12 @@ class SharedRuntime: AllStatic {
                                    VMRegPair* regs,
                                    BasicType ret_type,
                                    address function);
+  // Calls a method for code made by ftlc, and gives back whatever the method does:
+  //   (JavaThread*, Method*, JavaCallWrapper* followed by the arguments, int slots, void* what, address slowly)
+  // The wrapper is only memory, but for its receiver. If there is no method or something to be done first, it goes to
+  // slowly(JavaThread*, void* what, jlong* arguments) instead.
+  // resume: another, with which the interpreter goes on in the middle of a method.
+  static address generate_ftlc_call_stub(address& resume);
 #endif
 
   // A compiled caller has just called the interpreter, but compiled code

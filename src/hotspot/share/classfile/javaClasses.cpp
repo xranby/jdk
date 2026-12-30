@@ -2830,6 +2830,7 @@ void java_lang_Throwable::fill_in_stack_trace(Handle throwable, const methodHand
         nm = cb->as_nmethod();
         assert(nm->method() != nullptr, "must be");
         if (nm->is_native_method()) {
+          if (nm->is_ftlc_method() && FtlcFrames::all_left(thread, ftlc_frame)) continue;
           method = nm->method();
           bci = 0;
           const FtlcActivation* a = nm->is_ftlc_method() ? FtlcFrames::activation(thread, ftlc_frame) : nullptr;

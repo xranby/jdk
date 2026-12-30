@@ -48,8 +48,18 @@ struct FtlcActivation {
   intptr_t bci;
 };
 
+// Where the interpreter goes on for code that has no instructions for what comes.
+struct FtlcResume {
+  Method* method;
+  int bci, locals, operands;  // slots of both
+};
+
 class FtlcFrames : AllStatic {
  public:
+  // The scope of a function while the interpreter does the rest of its method, and so has the frame of it.
+  static FtlcScope left;
+  // Whether that is so for all that the wrapper with this frame called.
+  static bool all_left(const JavaThread* thread, const frame& fr);
   static void oops_do(JavaThread* thread, OopClosure* f);
   // The innermost of those the wrapper with this frame called, and then who called that.
   static const FtlcActivation* activation(const JavaThread* thread, const frame& fr);

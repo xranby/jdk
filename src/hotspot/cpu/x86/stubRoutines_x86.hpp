@@ -29,7 +29,13 @@
 // definition. See stubRoutines.hpp for a description on how to
 // extend it.
 
-static bool returns_to_call_stub(address return_pc) { return return_pc == _call_stub_return_address; }
+static bool returns_to_call_stub(address return_pc) {
+  return return_pc == _call_stub_return_address || (return_pc != nullptr && return_pc == _ftlc_call_return_address);
+}
+
+// Code made by ftlc calls Java methods here: see SharedRuntime::generate_ftlc_call_stub.
+static address _ftlc_call_return_address;
+static address _ftlc_catch_exception_entry;
 
 // emit enum used to size per-blob code buffers
 

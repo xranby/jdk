@@ -24,6 +24,8 @@
 
 #include "defs.S.inc"
 
+#ifndef __FTLC__  // see runtime/safefetch.hpp
+
     .text
 
     # Support for int SafeFetch32(int* address, int defaultval);
@@ -49,3 +51,5 @@ DECLARE_FUNC(_SafeFetchN_fault):
 DECLARE_FUNC(_SafeFetchN_continuation):
     movq %rsi, %rax         # return default
     ret
+
+#endif // __FTLC__

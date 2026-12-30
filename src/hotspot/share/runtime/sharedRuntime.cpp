@@ -570,6 +570,9 @@ address SharedRuntime::raw_exception_handler_for_return_address(JavaThread* curr
   if (StubRoutines::returns_to_call_stub(return_address)) {
     // The deferred StackWatermarkSet::after_unwind check will be performed in
     // JavaCallWrapper::~JavaCallWrapper
+#if INCLUDE_FTLC
+    if (return_address == StubRoutines::_ftlc_call_return_address) return StubRoutines::_ftlc_catch_exception_entry;
+#endif
     return StubRoutines::catch_exception_entry();
   }
   if (blob != nullptr && blob->is_upcall_stub()) {

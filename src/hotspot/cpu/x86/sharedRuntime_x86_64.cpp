@@ -34,6 +34,7 @@
 #include "code/vtableStubs.hpp"
 #include "compiler/oopMap.hpp"
 #include "ftlc/ftlcCompiler.hpp"
+#include "ftlc/ftlcFrames.hpp"
 #include "gc/shared/barrierSet.hpp"
 #include "gc/shared/barrierSetAssembler.hpp"
 #include "gc/shared/collectedHeap.hpp"
@@ -48,10 +49,12 @@
 #include "runtime/continuation.hpp"
 #include "runtime/continuationEntry.inline.hpp"
 #include "runtime/globals.hpp"
+#include "runtime/javaCalls.hpp"
 #include "runtime/jniHandles.hpp"
 #include "runtime/safepointMechanism.hpp"
 #include "runtime/sharedRuntime.hpp"
 #include "runtime/signature.hpp"
+#include "runtime/stackWatermarkSet.hpp"
 #include "runtime/stubRoutines.hpp"
 #include "runtime/timerTrace.hpp"
 #include "runtime/vframeArray.hpp"
@@ -3739,3 +3742,167 @@ RuntimeStub* SharedRuntime::generate_jfr_return_lease() {
 
 #endif // INCLUDE_JFR
 
+#if INCLUDE_FTLC
+address SharedRuntime::generate_ftlc_call_stub(address& resume) {
+  BufferBlob* blob = BufferBlob::create("ftlc call stub", 2048);
+  if (blob == nullptr) return nullptr;
+  CodeBuffer code(blob);
+  MacroAssembler assembler(&code);
+  MacroAssembler* masm = &assembler;
+  const Register thread = r15_thread, method = rbx, wrapper = rdx, slots = rcx;
+  const int saved = 5 * wordSize;  // below rbp; then the wrapper, where an entry frame has it
+  const Address wrapper_save(rbp, frame::entry_frame_call_wrapper_offset * wordSize);
+  assert(frame::entry_frame_call_wrapper_offset * wordSize == -saved - wordSize, "the wrapper follows");
+  const int anchor = in_bytes(JavaCallWrapper::anchor_offset());
+  const int sp = in_bytes(JavaFrameAnchor::last_Java_sp_offset()), pc = in_bytes(JavaFrameAnchor::last_Java_pc_offset()),
+            fp = in_bytes(JavaFrameAnchor::last_Java_fp_offset());
+  const int parts = 3, in_order[parts] = {fp, pc, sp}, thread_anchor = in_bytes(JavaThread::frame_anchor_offset());
+  Label slowly, called;
+  // A frame like the call stub's, and the thread in Java.
+  auto enter_java = [&] {
+    __ enter();
+    __ subptr(rsp, saved + 3 * wordSize);
+    __ movptr(Address(rbp, -1 * wordSize), rbx);
+    __ movptr(Address(rbp, -2 * wordSize), r12);
+    __ movptr(Address(rbp, -3 * wordSize), r13);
+    __ movptr(Address(rbp, -4 * wordSize), r14);
+    __ movptr(Address(rbp, -5 * wordSize), r15);
+    __ movptr(wrapper_save, wrapper);
+    __ movptr(thread, rdi);
+    __ movptr(method, rsi);
+
+    __ movptr(Address(wrapper, JavaCallWrapper::thread_offset()), thread);
+    __ movptr(Address(wrapper, JavaCallWrapper::callee_method_offset()), method);
+    __ movptr(rax, Address(thread, JavaThread::active_handles_offset()));
+    __ movptr(Address(wrapper, JavaCallWrapper::handles_offset()), rax);
+    __ movb(Address(wrapper, JavaCallWrapper::shares_handles_offset()), 1);
+    for (int part : in_order) {
+      __ movptr(rax, Address(thread, thread_anchor + part));
+      __ movptr(Address(wrapper, anchor + part), rax);
+    }
+    __ movl(Address(thread, JavaThread::thread_state_offset()), _thread_in_Java);
+    // The stack pointer first: with it the others count.
+    for (int i = parts - 1; i >= 0; i--) __ movptr(Address(thread, thread_anchor + in_order[i]), NULL_WORD);
+    __ reinit_heapbase();
+  };
+
+  address start = __ pc();
+  __ testptr(rsi, rsi);
+  __ jcc(Assembler::zero, slowly);
+  __ testb(Address(rdi, JavaThread::polling_word_offset()), SafepointMechanism::poll_bit());
+  __ jcc(Assembler::notZero, slowly);
+  __ cmpl(Address(rdi, JavaThread::stack_guard_state_offset()), StackOverflow::stack_guard_enabled);
+  __ jcc(Assembler::notEqual, slowly);
+  __ cmpptr(rsp, Address(rdi, JavaThread::shadow_zone_safe_limit()));
+  __ jcc(Assembler::belowEqual, slowly);
+
+  enter_java();
+  Label loop, passed;
+  __ lea(wrapper, Address(wrapper, sizeof(JavaCallWrapper)));
+  __ testl(slots, slots);
+  __ jccb(Assembler::zero, passed);
+  __ bind(loop);
+  __ pushptr(Address(wrapper, 0));
+  __ addptr(wrapper, wordSize);
+  __ decrementl(slots);
+  __ jccb(Assembler::notZero, loop);
+  __ bind(passed);
+  __ mov(r13, rsp);  // the sender's
+  __ call(Address(method, Method::from_interpreted_offset()));
+
+  // What it returns is in rax or xmm0, and stays there.
+  StubRoutines::_ftlc_call_return_address = __ pc();
+  __ bind(called);
+  __ lea(rsp, Address(rbp, -saved - 3 * wordSize));
+  __ movptr(wrapper, wrapper_save);
+  __ movptr(rcx, Address(wrapper, JavaCallWrapper::handles_offset()));
+  __ movptr(Address(thread, JavaThread::active_handles_offset()), rcx);
+  __ movl(Address(thread, JavaThread::thread_state_offset()), _thread_in_vm);
+  for (int part : in_order) {
+    __ movptr(rcx, Address(wrapper, anchor + part));
+    __ movptr(Address(thread, thread_anchor + part), rcx);
+  }
+  if (FtlcCompiler::frames_are_watched()) {
+    // As at the end of ~JavaCallWrapper. What it returned is no matter then.
+    Label fine;
+    __ cmpptr(Address(thread, Thread::pending_exception_offset()), NULL_WORD);
+    __ jcc(Assembler::equal, fine);
+    __ movptr(c_rarg0, thread);
+    __ call(RuntimeAddress(CAST_FROM_FN_PTR(address, StackWatermarkSet::after_unwind)));
+    __ bind(fine);
+  }
+  __ pop_cont_fastpath();
+  __ movptr(r15, Address(rbp, -5 * wordSize));
+  __ movptr(r14, Address(rbp, -4 * wordSize));
+  __ movptr(r13, Address(rbp, -3 * wordSize));
+  __ movptr(r12, Address(rbp, -2 * wordSize));
+  __ movptr(rbx, Address(rbp, -1 * wordSize));
+  __ leave();
+  __ vzeroupper();
+  __ ret(0);
+
+  __ bind(slowly);
+  __ movptr(rsi, r8);
+  __ lea(rdx, Address(wrapper, sizeof(JavaCallWrapper)));
+  __ jmp(r9);
+
+  // As StubRoutines::catch_exception_entry.
+  StubRoutines::_ftlc_catch_exception_entry = __ pc();
+  __ movptr(Address(thread, Thread::pending_exception_offset()), rax);
+  __ lea(rscratch1, ExternalAddress((address)__FILE__));
+  __ movptr(Address(thread, Thread::exception_file_offset()), rscratch1);
+  __ movl(Address(thread, Thread::exception_line_offset()), (int)__LINE__);
+  __ jmp(called);
+
+  // The interpreter goes on with a method at some bytecode: resume(JavaThread*, const FtlcResume*, JavaCallWrapper*
+  // followed by the locals and the operand stack, the first pushed first). It returns to the above.
+  resume = __ pc();
+  __ movptr(r10, rsi);
+  __ movptr(rsi, Address(r10, offset_of(FtlcResume, method)));
+  enter_java();
+  __ lea(wrapper, Address(wrapper, sizeof(JavaCallWrapper)));
+  Label locals, had_locals, operands, had_operands;
+  auto push_words = [&](Label& loop, Label& done, int count) {
+    __ movl(rcx, Address(r10, count));
+    __ testl(rcx, rcx);
+    __ jccb(Assembler::zero, done);
+    __ bind(loop);
+    __ pushptr(Address(wrapper, 0));
+    __ addptr(wrapper, wordSize);
+    __ decrementl(rcx);
+    __ jccb(Assembler::notZero, loop);
+    __ bind(done);
+  };
+  __ lea(r14, Address(rsp, -wordSize));  // where the first local is to be
+  push_words(locals, had_locals, (int)offset_of(FtlcResume, locals));
+  // As TemplateInterpreterGenerator::generate_fixed_frame.
+  __ mov(r13, rsp);
+  __ lea(rax, InternalAddress(StubRoutines::_ftlc_call_return_address));
+  __ push(rax);
+  __ enter();
+  __ push(r13);
+  __ push(NULL_WORD);  // no last sp
+  __ push(method);
+  __ movptr(r11, Address(method, Method::const_offset()));
+  __ movptr(rax, Address(r11, ConstMethod::constants_offset()));
+  __ movptr(rcx, Address(rax, ConstantPool::pool_holder_offset()));
+  __ movptr(rcx, Address(rcx, in_bytes(Klass::java_mirror_offset())));
+  __ push(rdx);
+  __ resolve_oop_handle(rcx, rscratch2);
+  __ pop(rdx);
+  __ push(rcx);
+  __ push(NULL_WORD);  // no profile
+  __ pushptr(Address(rax, ConstantPool::cache_offset()));
+  __ subptr(r14, rbp);
+  __ shrptr(r14, Interpreter::logStackElementSize);
+  __ push(r14);
+  __ movslq(rax, Address(r10, offset_of(FtlcResume, bci)));
+  __ lea(rax, Address(r11, rax, Address::times_1, in_bytes(ConstMethod::codes_offset())));
+  __ push(rax);
+  __ push(frame::interpreter_frame_initial_sp_offset);
+  push_words(operands, had_operands, (int)offset_of(FtlcResume, operands));
+  __ jump(RuntimeAddress(Interpreter::deopt_entry(vtos, 0)));
+  __ flush();
+  return start;
+}
+#endif // INCLUDE_FTLC

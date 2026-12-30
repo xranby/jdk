@@ -245,6 +245,8 @@ inline bool vframeStreamCommon::fill_from_frame() {
   if (cb() != nullptr && cb()->is_nmethod()) {
     assert(nm()->method() != nullptr, "must be");
     if (nm()->is_native_method()) {
+      // Its method goes on in the interpreter, further in.
+      if (nm()->is_ftlc_method() && FtlcFrames::all_left(_thread, _frame)) return false;
       // Do not rely on scopeDesc since the pc might be imprecise due to the _last_native_pc trick.
       fill_from_compiled_native_frame();
     } else {
